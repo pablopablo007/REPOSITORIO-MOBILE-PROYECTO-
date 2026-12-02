@@ -12,7 +12,7 @@ import {
 } from 'react-native';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
-import { Camera, CameraView, useCameraPermissions } from 'expo-camera';
+import { Camera, CameraView } from 'expo-camera';
 import * as ImagePicker from 'expo-image-picker';
 import Toast from 'react-native-toast-message';
 
@@ -48,7 +48,6 @@ export default function EscanerScreen() {
   }>();
 
   const cameraRef = useRef<any>(null);
-  const [, requestPermission] = useCameraPermissions();
   const [flashMode, setFlashMode] = useState<FlashMode>('off');
   const [cameraReady, setCameraReady] = useState(false);
   const [permissionDenied, setPermissionDenied] = useState(false);
@@ -66,15 +65,20 @@ export default function EscanerScreen() {
       // Small delay to let the screen fully mount before opening the native camera
       const timer = setTimeout(() => {
         if (isMountedRef.current) {
+          // eslint-disable-next-line react-hooks/immutability
           abrirCamaraIOS();
         }
       }, 300);
-      return () => clearTimeout(timer);
+      return () => {
+        isMountedRef.current = false;
+        clearTimeout(timer);
+      };
     }
     return () => { isMountedRef.current = false; };
+  // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const abrirCamaraIOS = async () => {
+  async function abrirCamaraIOS() {
     try {
       const permiso = await ImagePicker.requestCameraPermissionsAsync();
       if (!isMountedRef.current) return;
@@ -248,7 +252,7 @@ export default function EscanerScreen() {
   const CameraComponent = useMemo(() => (
     <CameraView
       ref={cameraRef}
-      style={StyleSheet.absoluteFillObject}
+      style={StyleSheet.absoluteFill}
       facing="back"
       flash={flashMode}
       onCameraReady={() => setCameraReady(true)}
@@ -364,7 +368,7 @@ export default function EscanerScreen() {
 const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: '#000' },
   overlay: {
-    ...StyleSheet.absoluteFillObject,
+    ...StyleSheet.absoluteFill,
     justifyContent: 'space-between',
     backgroundColor: 'rgba(0,0,0,0.45)',
   },

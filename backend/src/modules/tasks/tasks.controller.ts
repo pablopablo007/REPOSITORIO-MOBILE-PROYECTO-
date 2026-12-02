@@ -58,7 +58,7 @@ export const getTasks = async (req: AuthRequest, res: Response): Promise<void> =
     }));
 
     res.json({ success: true, data: { tasks: normalized } });
-  } catch (error) {
+  } catch {
     res.status(500).json({ success: false, message: 'Error al obtener tareas' });
   }
 };
@@ -95,7 +95,7 @@ export const createTask = async (req: AuthRequest, res: Response): Promise<void>
     });
 
     res.status(201).json({ success: true, data: { task } });
-  } catch (error) {
+  } catch {
     res.status(500).json({ success: false, message: 'Error al crear tarea' });
   }
 };
@@ -126,7 +126,7 @@ export const completeTask = async (req: AuthRequest, res: Response): Promise<voi
     });
 
     res.json({ success: true, data: { task } });
-  } catch (error) {
+  } catch {
     res.status(500).json({ success: false, message: 'Error al completar tarea' });
   }
 };
@@ -148,7 +148,7 @@ export const updateTask = async (req: AuthRequest, res: Response): Promise<void>
     });
 
     res.json({ success: true, data: { task } });
-  } catch (error) {
+  } catch {
     res.status(500).json({ success: false, message: 'Error al actualizar tarea' });
   }
 };
@@ -163,7 +163,7 @@ export const deleteTask = async (req: AuthRequest, res: Response): Promise<void>
     });
 
     res.json({ success: true, message: 'Tarea eliminada correctamente' });
-  } catch (error) {
+  } catch {
     res.status(500).json({ success: false, message: 'Error al eliminar tarea' });
   }
 };

@@ -74,8 +74,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   };
 
   const logout = async () => {
-    setUser(null);
     await AsyncStorage.removeItem('@auth_token');
+    setUser(null);
   };
 
   const updateUser = async (data: Partial<User>) => {

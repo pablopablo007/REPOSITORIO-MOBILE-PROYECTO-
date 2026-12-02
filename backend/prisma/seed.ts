@@ -50,7 +50,7 @@ async function main() {
   console.log(`✅ Usuarios creados: ${docente.email}, ${admin.email}`);
 
   // ── 3. Crear evidencias (documentos) ────────────────────
-  const ev1 = await prisma.evidence.create({
+  await prisma.evidence.create({
     data: {
       docenteId: docente.id,
       documentType: DocumentType.ACADEMICO,
@@ -62,7 +62,7 @@ async function main() {
     },
   });
 
-  const ev2 = await prisma.evidence.create({
+  await prisma.evidence.create({
     data: {
       docenteId: docente.id,
       documentType: DocumentType.TITULO,
@@ -74,7 +74,7 @@ async function main() {
     },
   });
 
-  const ev3 = await prisma.evidence.create({
+  await prisma.evidence.create({
     data: {
       docenteId: docente.id,
       documentType: DocumentType.ACTA,

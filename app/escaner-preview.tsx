@@ -696,6 +696,7 @@ export default function EscanerPreviewScreen() {
 
     if (!currentUri) {
       cropImageSizeRef.current = { width: 0, height: 0 };
+      // eslint-disable-next-line react-hooks/set-state-in-effect
       setCropImageSize({ width: 0, height: 0 });
       return () => {
         active = false;
@@ -748,10 +749,14 @@ export default function EscanerPreviewScreen() {
     });
   };
 
-  const panResponderTL = useRef(createCornerResponder('tl')).current;
-  const panResponderTR = useRef(createCornerResponder('tr')).current;
-  const panResponderBL = useRef(createCornerResponder('bl')).current;
-  const panResponderBR = useRef(createCornerResponder('br')).current;
+  // eslint-disable-next-line react-hooks/refs
+  const panResponderTL = useState(() => createCornerResponder('tl'))[0];
+  // eslint-disable-next-line react-hooks/refs
+  const panResponderTR = useState(() => createCornerResponder('tr'))[0];
+  // eslint-disable-next-line react-hooks/refs
+  const panResponderBL = useState(() => createCornerResponder('bl'))[0];
+  // eslint-disable-next-line react-hooks/refs
+  const panResponderBR = useState(() => createCornerResponder('br'))[0];
 
   const totalPages = existingPages.length + 1;
   const busy = isProcessing || detectando;
@@ -1133,7 +1138,7 @@ export default function EscanerPreviewScreen() {
               <Image source={{ uri: currentUri }} style={styles.cropPreviewImage} resizeMode="contain" />
               {cropOverlayPoints && (
                 <>
-                  <Svg style={StyleSheet.absoluteFillObject} pointerEvents="none">
+                  <Svg style={StyleSheet.absoluteFill} pointerEvents="none">
                     <Line
                       x1={cropOverlayPoints.tl.x} y1={cropOverlayPoints.tl.y}
                       x2={cropOverlayPoints.tr.x} y2={cropOverlayPoints.tr.y}
@@ -1239,19 +1244,19 @@ const styles = StyleSheet.create({
   },
   image: { width: '100%', height: '100%' },
   bnOverlay: {
-    ...StyleSheet.absoluteFillObject,
+    ...StyleSheet.absoluteFill,
     backgroundColor: 'rgba(0,0,0,0.18)',
   },
   brightnessOverlay: {
-    ...StyleSheet.absoluteFillObject,
+    ...StyleSheet.absoluteFill,
     backgroundColor: 'rgba(255,255,255,0.20)',
   },
   contrastOverlay: {
-    ...StyleSheet.absoluteFillObject,
+    ...StyleSheet.absoluteFill,
     backgroundColor: 'rgba(0,0,0,0.10)',
   },
   processingOverlay: {
-    ...StyleSheet.absoluteFillObject,
+    ...StyleSheet.absoluteFill,
     backgroundColor: 'rgba(255,255,255,0.8)',
     alignItems: 'center',
     justifyContent: 'center',

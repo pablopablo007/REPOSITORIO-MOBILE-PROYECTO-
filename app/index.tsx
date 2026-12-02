@@ -16,6 +16,7 @@ export default function IndexScreen() {
       }
     };
     init();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   return (

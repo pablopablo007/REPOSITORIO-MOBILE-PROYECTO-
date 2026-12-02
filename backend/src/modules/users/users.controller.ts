@@ -1,7 +1,6 @@
 import { Response } from 'express';
 import { AuthRequest } from '../../middlewares/auth.middleware';
 import prisma from '../../config/database';
-import path from 'path';
 
 // ── GET /api/users/me ───────────────────────────────────────
 export const getMe = async (req: AuthRequest, res: Response): Promise<void> => {
@@ -30,7 +29,7 @@ export const getMe = async (req: AuthRequest, res: Response): Promise<void> => {
     }
 
     res.json({ success: true, data: { user } });
-  } catch (error) {
+  } catch {
     res.status(500).json({ success: false, message: 'Error interno del servidor' });
   }
 };
@@ -71,7 +70,7 @@ export const updateMe = async (req: AuthRequest, res: Response): Promise<void> =
     });
 
     res.json({ success: true, data: { user: updated } });
-  } catch (error) {
+  } catch {
     res.status(500).json({ success: false, message: 'Error al actualizar perfil' });
   }
 };
@@ -92,7 +91,7 @@ export const updatePushToken = async (req: AuthRequest, res: Response): Promise<
     });
 
     res.json({ success: true, message: 'Push token actualizado' });
-  } catch (error) {
+  } catch {
     res.status(500).json({ success: false, message: 'Error al actualizar push token' });
   }
 };
@@ -118,7 +117,7 @@ export const getUsers = async (req: AuthRequest, res: Response): Promise<void> =
     });
 
     res.json({ success: true, data: { users } });
-  } catch (error) {
+  } catch {
     res.status(500).json({ success: false, message: 'Error al obtener usuarios' });
   }
 };
@@ -146,7 +145,7 @@ export const updateUser = async (req: AuthRequest, res: Response): Promise<void>
     });
 
     res.json({ success: true, data: { user } });
-  } catch (error) {
+  } catch {
     res.status(500).json({ success: false, message: 'Error al actualizar usuario' });
   }
 };
@@ -161,7 +160,7 @@ export const deleteUser = async (req: AuthRequest, res: Response): Promise<void>
     });
 
     res.json({ success: true, message: 'Usuario eliminado correctamente' });
-  } catch (error) {
+  } catch {
     res.status(500).json({ success: false, message: 'Error al eliminar usuario' });
   }
 };

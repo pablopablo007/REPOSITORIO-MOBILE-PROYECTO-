@@ -2,36 +2,27 @@ const os = require('os');
 const fs = require('fs');
 const path = require('path');
 
-// Obtener la IP local
+// Obtener una IP alcanzable por el teléfono en la red local.
 const interfaces = os.networkInterfaces();
 let localIp = '127.0.0.1';
+const entries = Object.entries(interfaces).flatMap(([name, addresses]) =>
+  (addresses || [])
+    .filter((iface) => iface.family === 'IPv4' && !iface.internal)
+    .map((iface) => ({ name, address: iface.address }))
+);
 
-for (const name of Object.keys(interfaces)) {
-  for (const iface of interfaces[name]) {
-    // Ignorar las internas (127.0.0.1) y las que no son IPv4
-    if ('IPv4' !== iface.family || iface.internal !== false) {
-      continue;
-    }
-    // Preferir Wi-Fi o Ethernet
-    if (name.includes('Wi-Fi') || name.includes('Ethernet') || name.includes('Conexión de área local')) {
-       localIp = iface.address;
-       break;
-    }
-  }
-  if (localIp !== '127.0.0.1') break;
-}
+// Wi-Fi es lo habitual para conectar un teléfono. No elegir primero vEthernet,
+// WSL, Hyper-V, VPN u otros adaptadores virtuales aunque contengan "Ethernet".
+const wifi = entries.find(({ name }) => /wi-?fi|wireless/i.test(name));
+const virtualAdapter = /virtual|vEthernet|WSL|Hyper-V|VPN|loopback|docker|vethernet/i;
+const ethernet = entries.find(({ name }) =>
+  /ethernet|conexión de área local/i.test(name) && !virtualAdapter.test(name)
+);
+const usableAdapter = wifi || ethernet || entries.find(({ name }) => !virtualAdapter.test(name));
+if (usableAdapter) localIp = usableAdapter.address;
 
-// Fallback si no se encontró Wi-Fi/Ethernet por nombre
 if (localIp === '127.0.0.1') {
-  for (const name of Object.keys(interfaces)) {
-    for (const iface of interfaces[name]) {
-      if ('IPv4' === iface.family && iface.internal === false) {
-         localIp = iface.address;
-         break;
-      }
-    }
-    if (localIp !== '127.0.0.1') break;
-  }
+  console.warn('[Auto-IP] No se encontró una interfaz de red local; se conserva 127.0.0.1.');
 }
 
 // Ruta al archivo .env.local en la app móvil

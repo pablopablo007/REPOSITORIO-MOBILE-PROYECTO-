@@ -66,7 +66,7 @@ export const login = async (req: Request, res: Response): Promise<void> => {
         },
       },
     });
-  } catch (error) {
+  } catch {
     res.status(500).json({ success: false, message: 'Error interno del servidor' });
   }
 };
@@ -118,7 +118,7 @@ export const register = async (req: Request, res: Response): Promise<void> => {
         },
       },
     });
-  } catch (error) {
+  } catch {
     res.status(500).json({ success: false, message: 'Error interno del servidor' });
   }
 };
@@ -137,7 +137,7 @@ export const refreshToken = async (req: Request, res: Response): Promise<void> =
     const { accessToken, refreshToken: newRefresh } = signTokens(decoded.userId, decoded.role);
 
     res.json({ success: true, data: { accessToken, refreshToken: newRefresh } });
-  } catch (error) {
+  } catch {
     res.status(401).json({ success: false, message: 'Refresh token inválido o expirado' });
   }
 };

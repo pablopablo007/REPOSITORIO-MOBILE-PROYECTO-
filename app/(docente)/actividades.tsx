@@ -1,29 +1,78 @@
-import React, { useState } from 'react';
-import { View, Text, StyleSheet, ScrollView, TouchableOpacity, Modal, TouchableWithoutFeedback, Animated } from 'react-native';
-import { Ionicons, MaterialIcons } from '@expo/vector-icons';
+import React, { useMemo, useState } from 'react';
+import { View, Text, StyleSheet, ScrollView, TouchableOpacity, Modal, Alert } from 'react-native';
+import { Ionicons } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
-import { useData } from '../../contexts/DataContext';
+import { Evidence, Task, useData } from '../../contexts/DataContext';
 import * as DocumentPicker from 'expo-document-picker';
 import Toast from 'react-native-toast-message';
 import { Badge } from '../../components/Badge';
+import { describirVencimiento, Vencimiento } from '../../utils/vencimiento';
+import { periodoActual } from '../../utils/periodos';
+import { ArchivoMuyGrandeError, mensajeDeError } from '../../utils/archivos';
 
-const getDaysRemaining = (deadline: string) => {
-  const diff = new Date(deadline).getTime() - Date.now();
-  return Math.ceil(diff / (1000 * 60 * 60 * 24));
+type Pestana = 'pendientes' | 'completadas';
+
+const NAVY = '#1e2d4a';
+
+// Fondo suave para cada nivel de urgencia
+const FONDO_URGENCIA: Record<Vencimiento['nivel'], string> = {
+  vencida: '#fee2e2',
+  urgente: '#fee2e2',
+  proxima: '#fef3c7',
+  holgada: '#dbeafe',
+};
+
+// Las tareas llegan con el tipo interno del servidor ("ACTA"); se muestra el nombre legible.
+const TIPO_LEGIBLE: Record<string, string> = {
+  ACADEMICO: 'Académico',
+  TITULO: 'Título o certificado',
+  INFORME: 'Informe',
+  ACTA: 'Acta',
+  GENERADO_IA: 'Generado con IA',
+  ESCANEADO: 'Escaneado',
+  OTRO: 'Otro',
+};
+const tipoLegible = (tipo: string) => TIPO_LEGIBLE[tipo] ?? tipo;
+
+const fechaCorta = (iso: string) =>
+  new Date(iso).toLocaleDateString('es-EC', { day: 'numeric', month: 'short' });
+
+const fechaLarga = (iso: string) => {
+  const s = new Date(iso).toLocaleDateString('es-EC', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
+  return s.charAt(0).toUpperCase() + s.slice(1);
+};
+
+/** Número grande y etiquetas del cuadrito de días de cada tarjeta. */
+const cuadroDias = (v: Vencimiento) => {
+  if (v.nivel === 'vencida') return { arriba: 'Atraso', numero: String(Math.abs(v.dias)), abajo: Math.abs(v.dias) === 1 ? 'día' : 'días' };
+  if (v.dias === 0) return { arriba: 'Vence', numero: 'Hoy', abajo: '' };
+  return { arriba: 'Faltan', numero: String(v.dias), abajo: v.dias === 1 ? 'día' : 'días' };
 };
 
 export default function ActividadesScreen() {
   const { tasks, uploadEvidence, completeTask, evidences } = useData();
   const router = useRouter();
 
-  const [modalVisible, setModalVisible] = useState(false);
-  const [selectedTask, setSelectedTask] = useState<any>(null);
-  const [selectedEvidence, setSelectedEvidence] = useState<any>(null);
+  const [pestana, setPestana] = useState<Pestana>('pendientes');
+  const [tareaAbierta, setTareaAbierta] = useState<Task | null>(null);
 
-  const pendingTasks = tasks.filter(t => !t.completed).sort((a, b) => new Date(a.deadline).getTime() - new Date(b.deadline).getTime());
-  const completedTasks = tasks.filter(t => t.completed).sort((a, b) => new Date(b.deadline).getTime() - new Date(a.deadline).getTime());
+  const pendingTasks = useMemo(
+    () => tasks.filter(t => !t.completed).sort((a, b) => new Date(a.deadline).getTime() - new Date(b.deadline).getTime()),
+    [tasks]
+  );
+  const completedTasks = useMemo(
+    () => tasks.filter(t => t.completed).sort((a, b) => new Date(b.deadline).getTime() - new Date(a.deadline).getTime()),
+    [tasks]
+  );
+  const vencidas = pendingTasks.filter(t => describirVencimiento(t.deadline).nivel === 'vencida').length;
+  const total = tasks.length;
+  const avance = total === 0 ? 0 : completedTasks.length / total;
 
-  const handleSubirDirecto = async (taskId: string, documentType: string, taskTitle: string) => {
+  const evidenciaDe = (task: Task): Evidence | undefined =>
+    task.completedEvidenceId ? evidences.find(e => e.id === task.completedEvidenceId) : undefined;
+
+  const handleSubirDirecto = async (task: Task) => {
+    setTareaAbierta(null);
     try {
       const result = await DocumentPicker.getDocumentAsync();
       if (!result.canceled && result.assets.length > 0) {
@@ -31,540 +80,424 @@ export default function ActividadesScreen() {
         const evidenceId = await uploadEvidence({
           docenteId: '1',
           docenteName: 'Prof. Pablo Mora', // Este es un placeholder
-          documentType: documentType as any,
-          periodo: '2025',
+          documentType: task.documentType,
+          periodo: periodoActual(),
           fileName: file.name,
           fileUri: file.uri,
-          description: `Subido para: ${taskTitle}`,
+          fileSize: file.size,
+          description: `Subido para: ${task.title}`,
         });
-        await completeTask(taskId, evidenceId);
-        Toast.show({ type: 'success', text1: 'Archivo subido correctamente' });
+        await completeTask(task.id, evidenceId);
+        Toast.show({ type: 'success', text1: '¡Entregado!', text2: task.title });
       }
-    } catch (e) {
-      Toast.show({ type: 'error', text1: 'Error al subir el archivo' });
+    } catch (err) {
+      if (err instanceof ArchivoMuyGrandeError) {
+        Alert.alert('Archivo demasiado grande', err.message);
+        return;
+      }
+      Toast.show({ type: 'error', text1: 'No se pudo subir el archivo', text2: mensajeDeError(err) });
     }
   };
 
-  const openTaskDetails = (task: any) => {
-    const linkedEvidence = task.completedEvidenceId 
-      ? evidences.find(e => e.id === task.completedEvidenceId)
-      : null;
-    setSelectedTask(task);
-    setSelectedEvidence(linkedEvidence);
-    setModalVisible(true);
+  const handleEscanear = (task: Task) => {
+    setTareaAbierta(null);
+    router.push({ pathname: '/escaner', params: { taskId: task.id } });
+  };
+
+  const abrirArchivo = (evidencia: Evidence) => {
+    setTareaAbierta(null);
+    router.push({ pathname: '/(docente)/detalle-archivo', params: { id: evidencia.id } });
+  };
+
+  // ── Tarjeta compacta: título y días, el resto al tocar ──
+  const renderPendiente = (task: Task) => {
+    const v = describirVencimiento(task.deadline);
+    const cuadro = cuadroDias(v);
+    return (
+      <TouchableOpacity
+        key={task.id}
+        style={[styles.card, v.nivel === 'vencida' && styles.cardVencida]}
+        activeOpacity={0.8}
+        onPress={() => setTareaAbierta(task)}
+        accessibilityRole="button"
+        accessibilityLabel={`${task.title}. ${v.texto}. Toca para ver el detalle`}
+      >
+        <View style={[styles.dayBox, { backgroundColor: FONDO_URGENCIA[v.nivel] }]}>
+          <Text style={[styles.dayTop, { color: v.color }]}>{cuadro.arriba}</Text>
+          <Text style={[styles.dayNum, { color: v.color }, cuadro.numero.length > 2 && { fontSize: 20 }]}>{cuadro.numero}</Text>
+          {!!cuadro.abajo && <Text style={[styles.dayBottom, { color: v.color }]}>{cuadro.abajo}</Text>}
+        </View>
+        <View style={styles.cardInfo}>
+          <Text style={styles.cardTitle} numberOfLines={2}>{task.title}</Text>
+          <Text style={[styles.cardSub, { color: v.color }]} numberOfLines={1}>
+            {v.texto} · {fechaCorta(task.deadline)}
+          </Text>
+        </View>
+        <Ionicons name="chevron-forward" size={20} color="#94a3b8" />
+      </TouchableOpacity>
+    );
+  };
+
+  const renderCompletada = (task: Task) => {
+    const ev = evidenciaDe(task);
+    return (
+      <TouchableOpacity
+        key={task.id}
+        style={styles.card}
+        activeOpacity={0.8}
+        onPress={() => setTareaAbierta(task)}
+        accessibilityRole="button"
+        accessibilityLabel={`${task.title}, entregada. Toca para ver el detalle`}
+      >
+        <View style={[styles.dayBox, { backgroundColor: '#dcfce7' }]}>
+          <Ionicons name="checkmark-circle" size={28} color="#16a34a" />
+        </View>
+        <View style={styles.cardInfo}>
+          <Text style={styles.cardTitle} numberOfLines={2}>{task.title}</Text>
+          <View style={styles.doneRow}>
+            <Text style={styles.cardSubMuted} numberOfLines={1}>
+              {ev ? `Entregado el ${fechaCorta(ev.date)}` : 'Entregado'}
+            </Text>
+            {ev && <Badge status={ev.status} />}
+          </View>
+        </View>
+        <Ionicons name="chevron-forward" size={20} color="#94a3b8" />
+      </TouchableOpacity>
+    );
+  };
+
+  const lista = pestana === 'pendientes' ? pendingTasks : completedTasks;
+
+  // ── Hoja de detalle ──
+  const renderDetalle = () => {
+    if (!tareaAbierta) return null;
+    const task = tareaAbierta;
+
+    if (task.completed) {
+      const ev = evidenciaDe(task);
+      const revisada = ev && (ev.status === 'Validado' || ev.status === 'Observado');
+      return (
+        <>
+          <View style={[styles.sheetStatus, { backgroundColor: '#dcfce7' }]}>
+            <Ionicons name="checkmark-circle" size={16} color="#15803d" />
+            <Text style={[styles.sheetStatusText, { color: '#15803d' }]}>Actividad entregada</Text>
+          </View>
+          <Text style={styles.sheetTitle}>{task.title}</Text>
+          {!!task.description && <Text style={styles.sheetDesc}>{task.description}</Text>}
+
+          <View style={styles.infoBox}>
+            <View style={styles.infoRow}>
+              <Ionicons name="document-attach-outline" size={18} color="#64748b" />
+              <Text style={styles.infoLabel}>Archivo</Text>
+              <Text style={styles.infoValue} numberOfLines={1}>{ev?.fileName ?? 'Sin información'}</Text>
+            </View>
+            {ev && (
+              <>
+                <View style={styles.infoRow}>
+                  <Ionicons name="send-outline" size={18} color="#64748b" />
+                  <Text style={styles.infoLabel}>Enviado</Text>
+                  <Text style={styles.infoValue}>{fechaLarga(ev.date)}</Text>
+                </View>
+                <View style={styles.infoRow}>
+                  <Ionicons name="shield-checkmark-outline" size={18} color="#64748b" />
+                  <Text style={styles.infoLabel}>Estado</Text>
+                  <View style={{ flex: 1, alignItems: 'flex-end' }}><Badge status={ev.status} /></View>
+                </View>
+              </>
+            )}
+          </View>
+
+          {revisada && (
+            <View style={[styles.reviewBox, ev!.status === 'Observado' ? styles.reviewObs : styles.reviewOk]}>
+              <Text style={styles.reviewLabel}>
+                {ev!.status === 'Observado' ? 'Observación' : 'Comentario'} de {ev!.reviewerName || 'la revisión'}
+              </Text>
+              <Text style={styles.reviewText}>
+                {ev!.comment || (ev!.status === 'Validado' ? 'Documento aprobado.' : 'Corrige el documento y vuelve a subirlo.')}
+              </Text>
+            </View>
+          )}
+
+          {ev && (
+            <TouchableOpacity
+              style={[styles.bigBtn, { backgroundColor: ev.status === 'Observado' ? '#dc2626' : NAVY, marginTop: 16 }]}
+              activeOpacity={0.85}
+              onPress={() => abrirArchivo(ev)}
+            >
+              <Ionicons name={ev.status === 'Observado' ? 'cloud-upload' : 'document-text'} size={20} color="#fff" />
+              <Text style={styles.bigBtnText}>{ev.status === 'Observado' ? 'Corregir entrega' : 'Ver archivo entregado'}</Text>
+            </TouchableOpacity>
+          )}
+        </>
+      );
+    }
+
+    const v = describirVencimiento(task.deadline);
+    return (
+      <>
+        <View style={[styles.sheetStatus, { backgroundColor: FONDO_URGENCIA[v.nivel] }]}>
+          <Ionicons name={v.nivel === 'vencida' ? 'alert-circle' : 'time'} size={16} color={v.color} />
+          <Text style={[styles.sheetStatusText, { color: v.color }]}>{v.texto}</Text>
+        </View>
+        <Text style={styles.sheetTitle}>{task.title}</Text>
+
+        <View style={styles.infoBox}>
+          <View style={styles.infoRow}>
+            <Ionicons name="calendar-outline" size={18} color="#64748b" />
+            <Text style={styles.infoLabel}>Fecha límite</Text>
+            <Text style={styles.infoValue}>{fechaLarga(task.deadline)}</Text>
+          </View>
+          <View style={styles.infoRow}>
+            <Ionicons name="folder-outline" size={18} color="#64748b" />
+            <Text style={styles.infoLabel}>Tipo</Text>
+            <Text style={styles.infoValue}>{tipoLegible(task.documentType)}</Text>
+          </View>
+        </View>
+
+        {!!task.description && (
+          <>
+            <Text style={styles.sheetSection}>Qué debes entregar</Text>
+            <Text style={styles.sheetDesc}>{task.description}</Text>
+          </>
+        )}
+
+        <Text style={styles.sheetSection}>¿Cómo quieres entregarlo?</Text>
+        <View style={styles.actionsGrid}>
+          <TouchableOpacity style={[styles.actionTile, { backgroundColor: '#eff6ff', borderColor: '#bfdbfe' }]} activeOpacity={0.85} onPress={() => handleSubirDirecto(task)}>
+            <View style={[styles.actionIcon, { backgroundColor: '#2563eb' }]}>
+              <Ionicons name="cloud-upload" size={22} color="#fff" />
+            </View>
+            <Text style={styles.actionTitle}>Subir archivo</Text>
+            <Text style={styles.actionHint}>PDF, Word o imagen</Text>
+          </TouchableOpacity>
+          <TouchableOpacity style={[styles.actionTile, { backgroundColor: '#f5f3ff', borderColor: '#ddd6fe' }]} activeOpacity={0.85} onPress={() => handleEscanear(task)}>
+            <View style={[styles.actionIcon, { backgroundColor: '#7c3aed' }]}>
+              <Ionicons name="scan" size={22} color="#fff" />
+            </View>
+            <Text style={styles.actionTitle}>Escanear</Text>
+            <Text style={styles.actionHint}>Con la cámara</Text>
+          </TouchableOpacity>
+        </View>
+      </>
+    );
   };
 
   return (
     <View style={styles.container}>
-      
-      {/* Summary Header */}
-      <View style={styles.summaryBar}>
-        <Text style={styles.summaryText}>
-          {pendingTasks.length} {pendingTasks.length === 1 ? 'tarea pendiente' : 'tareas pendientes'} • {completedTasks.length} completadas
-        </Text>
-      </View>
+      <ScrollView contentContainerStyle={styles.scroll} showsVerticalScrollIndicator={false} contentInsetAdjustmentBehavior="never">
 
-      <ScrollView contentContainerStyle={styles.content}>
-        
-        {/* EMPTY STATE */}
-        {tasks.length === 0 && (
-          <View style={styles.emptyState}>
-            <View style={styles.emptyIconBox}>
-              <Ionicons name="calendar-clear-outline" size={48} color="#94a3b8" />
-            </View>
-            <Text style={styles.emptyTitle}>¡Día libre!</Text>
-            <Text style={styles.emptySubtitle}>No tienes ninguna actividad asignada en este momento. Puedes relajarte o explorar tus archivos.</Text>
+        {/* Cabecera con el avance */}
+        <View style={styles.hero}>
+          {/* Azul extra por encima: en iOS, al rebotar la lista, se ve azul y no el fondo claro */}
+          <View style={styles.heroBleed} pointerEvents="none" />
+          <Text style={styles.heroLabel}>Tus entregas</Text>
+          <View style={styles.heroCountRow}>
+            <Text style={styles.heroCount}>{pendingTasks.length}</Text>
+            <Text style={styles.heroCountLabel}>{pendingTasks.length === 1 ? 'pendiente' : 'pendientes'}</Text>
+            {vencidas > 0 && (
+              <View style={styles.heroAlert}>
+                <Ionicons name="alert-circle" size={14} color="#fecaca" />
+                <Text style={styles.heroAlertText}>{vencidas} {vencidas === 1 ? 'vencida' : 'vencidas'}</Text>
+              </View>
+            )}
           </View>
-        )}
+          <View style={styles.progressTrack}>
+            <View style={[styles.progressFill, { width: `${avance * 100}%` }]} />
+          </View>
+          <Text style={styles.heroProgress}>{completedTasks.length} de {total} entregadas</Text>
+        </View>
 
-        {/* PENDIENTES */}
-        {pendingTasks.length > 0 && (
-          <Text style={styles.sectionTitle}>PENDIENTES ({pendingTasks.length})</Text>
-        )}
-        
-        {pendingTasks.map(task => {
-          const daysLeft = getDaysRemaining(task.deadline);
-          let urgencyColor = '#3b82f6'; // Azul > 7
-          let badgeIcon = '🔵';
-          if (daysLeft <= 3) {
-            urgencyColor = '#ef4444'; // Rojo <= 3
-            badgeIcon = '🔴';
-          } else if (daysLeft <= 7) {
-            urgencyColor = '#f59e0b'; // Ámbar <= 7
-            badgeIcon = '🟡';
-          }
+        {/* Pestañas */}
+        <View style={styles.tabs}>
+          {([
+            ['pendientes', 'Pendientes', pendingTasks.length],
+            ['completadas', 'Completadas', completedTasks.length],
+          ] as [Pestana, string, number][]).map(([clave, texto, n]) => {
+            const activa = pestana === clave;
+            return (
+              <TouchableOpacity
+                key={clave}
+                style={[styles.tab, activa && styles.tabActive]}
+                onPress={() => setPestana(clave)}
+                activeOpacity={0.8}
+                accessibilityRole="tab"
+                accessibilityState={{ selected: activa }}
+              >
+                <Text style={[styles.tabText, activa && styles.tabTextActive]}>{texto}</Text>
+                <View style={[styles.tabCount, activa && styles.tabCountActive]}>
+                  <Text style={[styles.tabCountText, activa && { color: '#fff' }]}>{n}</Text>
+                </View>
+              </TouchableOpacity>
+            );
+          })}
+        </View>
 
-          return (
-            <View key={task.id} style={styles.pendingCard}>
-              <View style={[styles.urgencyStrip, { backgroundColor: urgencyColor }]} />
-              <View style={styles.pendingCardBody}>
-                <View style={[styles.iconBox, { backgroundColor: urgencyColor + '15' }]}>
-                  <Ionicons name="document-text" size={24} color={urgencyColor} />
-                </View>
-                <View style={styles.taskInfo}>
-                  <Text style={styles.taskTitle}>{task.title}</Text>
-                  <Text style={styles.taskDesc}>{task.description}</Text>
-                  
-                  <View style={[styles.urgencyBadgeWrapper, { backgroundColor: urgencyColor + '15' }]}>
-                    <Text style={[styles.urgencyBadgeText, { color: urgencyColor }]}>
-                      {badgeIcon} Vence en {daysLeft} días
-                    </Text>
-                  </View>
-                </View>
+        <View style={styles.list}>
+          {pestana === 'pendientes' && pendingTasks.length > 0 && (
+            <Text style={styles.hint}>Toca una actividad para ver el detalle y entregarla.</Text>
+          )}
+
+          {pestana === 'pendientes' ? lista.map(renderPendiente) : lista.map(renderCompletada)}
+
+          {lista.length === 0 && (
+            <View style={styles.empty}>
+              <View style={styles.emptyIcon}>
+                <Ionicons name={pestana === 'pendientes' ? 'happy-outline' : 'file-tray-outline'} size={40} color="#10b981" />
               </View>
-              
-              <View style={styles.actionsRow}>
-                <TouchableOpacity style={styles.actionBtn} onPress={() => handleSubirDirecto(task.id, task.documentType, task.title)}>
-                  <Ionicons name="cloud-upload" size={18} color="#2563eb" />
-                  <Text style={[styles.actionBtnText, { color: '#2563eb' }]}>Subir Archivo</Text>
-                </TouchableOpacity>
-                
-                <View style={styles.divider} />
-                
-                <TouchableOpacity style={styles.actionBtn} onPress={() => router.push({ pathname: '/escaner', params: { taskId: task.id } })}>
-                  <Ionicons name="scan" size={18} color="#7c3aed" />
-                  <Text style={[styles.actionBtnText, { color: '#7c3aed' }]}>Escanear Documento</Text>
-                </TouchableOpacity>
-              </View>
+              <Text style={styles.emptyTitle}>{pestana === 'pendientes' ? '¡Todo al día!' : 'Aún no hay entregas'}</Text>
+              <Text style={styles.emptyText}>
+                {pestana === 'pendientes'
+                  ? 'No tienes actividades pendientes por ahora.'
+                  : 'Las actividades que entregues aparecerán aquí.'}
+              </Text>
             </View>
-          );
-        })}
-
-        {/* COMPLETADAS */}
-        {completedTasks.length > 0 && (
-          <Text style={[styles.sectionTitle, { marginTop: 24 }]}>COMPLETADAS ({completedTasks.length})</Text>
-        )}
-
-        {completedTasks.map(task => {
-          const linkedEvidence = task.completedEvidenceId 
-            ? evidences.find(e => e.id === task.completedEvidenceId)
-            : null;
-          
-          const deliveryDate = linkedEvidence?.date 
-            ? new Date(linkedEvidence.date).toLocaleDateString('es-EC', {day: 'numeric', month: 'short'})
-            : 'Hoy';
-
-          return (
-            <TouchableOpacity 
-              key={task.id} 
-              style={styles.completedCard}
-              activeOpacity={0.7}
-              onPress={() => openTaskDetails(task)}
-            >
-              <View style={styles.completedIconWrapper}>
-                <Ionicons name="checkmark-circle" size={28} color="#10b981" />
-              </View>
-              
-              <View style={styles.completedInfo}>
-                <Text style={styles.completedTitle}>{task.title}</Text>
-                <Text style={styles.completedMeta} numberOfLines={1}>
-                  <Ionicons name="attach" size={14} color="#64748b" /> {linkedEvidence ? linkedEvidence.fileName : 'Documento entregado'}
-                </Text>
-                <Text style={styles.completedDate}>
-                  <Ionicons name="calendar-outline" size={12} color="#94a3b8" /> Entregado el {deliveryDate}
-                </Text>
-              </View>
-
-              <View style={styles.completedStatus}>
-                {linkedEvidence ? (
-                  <Badge status={linkedEvidence.status} />
-                ) : (
-                  <Ionicons name="chevron-forward" size={20} color="#cbd5e1" />
-                )}
-              </View>
-            </TouchableOpacity>
-          );
-        })}
-
+          )}
+        </View>
       </ScrollView>
 
-      {/* Modal de Detalles */}
-      <Modal
-        visible={modalVisible}
-        transparent
-        animationType="fade"
-        onRequestClose={() => setModalVisible(false)}
-      >
-        <TouchableWithoutFeedback onPress={() => setModalVisible(false)}>
-          <View style={styles.modalOverlay}>
-            <TouchableWithoutFeedback>
-              <View style={styles.modalContent}>
-                
-                {/* Header Modal */}
-                <View style={styles.modalHeader}>
-                  <View style={styles.modalIconBox}>
-                    <Ionicons name="checkmark-done-circle" size={40} color="#10b981" />
-                  </View>
-                  <Text style={styles.modalTitle}>{selectedTask?.title}</Text>
-                  {selectedEvidence && (
-                    <Badge status={selectedEvidence.status} />
-                  )}
-                </View>
-
-                {/* Info File */}
-                {selectedEvidence ? (
-                  <View style={styles.modalInfoCard}>
-                    
-                    <View style={styles.modalRow}>
-                      <Text style={styles.modalLabel}>Archivo Entregado:</Text>
-                      <Text style={styles.modalValue} numberOfLines={1}>{selectedEvidence.fileName}</Text>
-                    </View>
-                    
-                    <View style={styles.modalDivider} />
-                    
-                    <View style={styles.modalRow}>
-                      <Text style={styles.modalLabel}>Fecha de Envío:</Text>
-                      <Text style={styles.modalValue}>{new Date(selectedEvidence.date).toLocaleDateString()}</Text>
-                    </View>
-
-                    {/* Mostrar detalles de revisión si ya fue revisado */}
-                    {(selectedEvidence.status === 'Validado' || selectedEvidence.status === 'Observado') && (
-                      <>
-                        <View style={styles.modalDivider} />
-                        
-                        <View style={styles.modalRow}>
-                          <Text style={styles.modalLabel}>Revisado por:</Text>
-                          <Text style={styles.modalValue}>{selectedEvidence.reviewerName || 'Dirección Académica / RRHH'}</Text>
-                        </View>
-                        
-                        <View style={styles.reviewCommentBox}>
-                          <Text style={styles.reviewCommentLabel}>Comentarios:</Text>
-                          <Text style={styles.reviewCommentText}>
-                            {selectedEvidence.comment || 
-                              (selectedEvidence.status === 'Validado' 
-                                ? 'Buen trabajo, documento aprobado.' 
-                                : 'Por favor, corrige el documento y vuelve a subirlo.')}
-                          </Text>
-                        </View>
-                      </>
-                    )}
-
-                  </View>
-                ) : (
-                  <View style={styles.modalInfoCard}>
-                    <Text style={styles.noEvidenceText}>No hay información de archivo adjunto para esta actividad.</Text>
-                  </View>
-                )}
-                
-                <TouchableOpacity style={styles.closeBtn} onPress={() => setModalVisible(false)}>
-                  <Text style={styles.closeBtnText}>Cerrar Detalles</Text>
-                </TouchableOpacity>
-              </View>
-            </TouchableWithoutFeedback>
+      {/* Detalle al tocar una actividad */}
+      <Modal visible={!!tareaAbierta} transparent animationType="slide" onRequestClose={() => setTareaAbierta(null)}>
+        <View style={styles.sheetOverlay}>
+          <TouchableOpacity style={styles.sheetBackdrop} activeOpacity={1} onPress={() => setTareaAbierta(null)} />
+          <View style={styles.sheet}>
+            <View style={styles.sheetHandle} />
+            <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={{ paddingBottom: 8 }}>
+              {renderDetalle()}
+            </ScrollView>
+            <TouchableOpacity style={styles.sheetClose} onPress={() => setTareaAbierta(null)}>
+              <Text style={styles.sheetCloseText}>Cerrar</Text>
+            </TouchableOpacity>
           </View>
-        </TouchableWithoutFeedback>
+        </View>
       </Modal>
-
     </View>
   );
 }
 
 const styles = StyleSheet.create({
-  container: {
-    flex: 1,
-    backgroundColor: '#f1f5f9',
-  },
-  summaryBar: {
-    backgroundColor: '#ffffff',
-    paddingVertical: 12,
+  container: { flex: 1, backgroundColor: '#f1f4f9' },
+  scroll: { paddingBottom: 32 },
+
+  // Cabecera
+  hero: {
+    backgroundColor: NAVY,
     paddingHorizontal: 20,
-    borderBottomWidth: 1,
-    borderBottomColor: '#e2e8f0',
-    alignItems: 'center',
+    paddingTop: 20,
+    paddingBottom: 50,
+    borderBottomLeftRadius: 28,
+    borderBottomRightRadius: 28,
   },
-  summaryText: {
-    fontSize: 14,
-    fontWeight: '600',
-    color: '#475569',
-  },
-  content: {
-    padding: 20,
-    paddingTop: 16,
-    paddingBottom: 100,
-  },
-  sectionTitle: {
-    fontSize: 13,
-    fontWeight: '800',
-    color: '#64748b',
-    letterSpacing: 1.5,
-    marginBottom: 16,
-    marginLeft: 4,
-  },
-  
-  // Pending Cards
-  pendingCard: {
-    backgroundColor: '#ffffff',
-    borderRadius: 20,
-    marginBottom: 20,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 8 },
-    shadowOpacity: 0.05,
-    shadowRadius: 15,
-    elevation: 3,
-    overflow: 'hidden',
-    position: 'relative',
-  },
-  urgencyStrip: {
-    position: 'absolute',
-    top: 0,
-    left: 0,
-    bottom: 0,
-    width: 6,
-    zIndex: 2,
-  },
-  pendingCardBody: {
+  heroBleed: { position: 'absolute', left: 0, right: 0, top: -1000, height: 1000, backgroundColor: NAVY },
+  heroLabel: { color: '#93c5fd', fontSize: 13, fontWeight: '700' },
+  heroCountRow: { flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 2, flexWrap: 'wrap' },
+  heroCount: { color: '#ffffff', fontSize: 40, fontWeight: '800', lineHeight: 46 },
+  heroCountLabel: { color: '#dbeafe', fontSize: 17, fontWeight: '600' },
+  heroAlert: {
     flexDirection: 'row',
-    padding: 20,
-    paddingLeft: 24,
-  },
-  iconBox: {
-    width: 50,
-    height: 50,
-    borderRadius: 16,
     alignItems: 'center',
-    justifyContent: 'center',
-    marginRight: 16,
-  },
-  taskInfo: {
-    flex: 1,
-    justifyContent: 'center',
-  },
-  taskTitle: {
-    fontSize: 17,
-    fontWeight: '800',
-    color: '#0f172a',
-    marginBottom: 6,
-  },
-  taskDesc: {
-    fontSize: 14,
-    color: '#64748b',
-    marginBottom: 12,
-    lineHeight: 20,
-  },
-  urgencyBadgeWrapper: {
-    alignSelf: 'flex-start',
+    gap: 4,
+    backgroundColor: 'rgba(220,38,38,0.35)',
     paddingHorizontal: 10,
     paddingVertical: 4,
-    borderRadius: 8,
-  },
-  urgencyBadgeText: {
-    fontSize: 12,
-    fontWeight: '700',
-  },
-  actionsRow: {
-    flexDirection: 'row',
-    borderTopWidth: 1,
-    borderTopColor: '#f1f5f9',
-    backgroundColor: '#f8fafc',
-  },
-  actionBtn: {
-    flex: 1,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    paddingVertical: 16,
-    gap: 8,
-  },
-  divider: {
-    width: 1,
-    backgroundColor: '#e2e8f0',
-    marginVertical: 10,
-  },
-  actionBtnText: {
-    fontSize: 14,
-    fontWeight: '700',
-  },
-
-  // Completed Cards
-  completedCard: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: '#ffffff',
-    borderRadius: 16,
-    padding: 16,
-    marginBottom: 12,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.03,
-    shadowRadius: 8,
-    elevation: 1,
-    borderWidth: 1,
-    borderColor: '#f1f5f9',
-  },
-  completedIconWrapper: {
-    width: 44,
-    height: 44,
-    borderRadius: 22,
-    backgroundColor: '#ecfdf5',
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginRight: 12,
-  },
-  completedInfo: {
-    flex: 1,
-  },
-  completedTitle: {
-    fontSize: 15,
-    fontWeight: '700',
-    color: '#1e293b',
-    marginBottom: 4,
-  },
-  completedMeta: {
-    fontSize: 13,
-    color: '#64748b',
-    marginBottom: 4,
-    fontWeight: '500',
-  },
-  completedDate: {
-    fontSize: 12,
-    color: '#94a3b8',
-    fontWeight: '500',
-  },
-  completedStatus: {
-    marginLeft: 8,
-  },
-
-  // Modal Styles
-  modalOverlay: {
-    flex: 1,
-    backgroundColor: 'rgba(15, 23, 42, 0.6)',
-    justifyContent: 'center',
-    alignItems: 'center',
-    padding: 20,
-  },
-  modalContent: {
-    backgroundColor: '#ffffff',
-    width: '100%',
-    borderRadius: 24,
-    padding: 24,
-    alignItems: 'center',
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 10 },
-    shadowOpacity: 0.2,
-    shadowRadius: 20,
-    elevation: 10,
-  },
-  modalHeader: {
-    alignItems: 'center',
-    marginBottom: 20,
-    width: '100%',
-  },
-  modalIconBox: {
-    width: 70,
-    height: 70,
-    borderRadius: 35,
-    backgroundColor: '#ecfdf5',
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginBottom: 16,
-  },
-  modalTitle: {
-    fontSize: 20,
-    fontWeight: '800',
-    color: '#0f172a',
-    textAlign: 'center',
-    marginBottom: 12,
-  },
-  modalInfoCard: {
-    width: '100%',
-    backgroundColor: '#f8fafc',
-    borderRadius: 16,
-    padding: 16,
-    borderWidth: 1,
-    borderColor: '#e2e8f0',
-    marginBottom: 24,
-  },
-  modalRow: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    marginVertical: 6,
-  },
-  modalLabel: {
-    fontSize: 14,
-    fontWeight: '600',
-    color: '#64748b',
-    flex: 1,
-  },
-  modalValue: {
-    fontSize: 14,
-    fontWeight: '700',
-    color: '#1e293b',
-    flex: 2,
-    textAlign: 'right',
-  },
-  modalDivider: {
-    height: 1,
-    backgroundColor: '#e2e8f0',
-    marginVertical: 12,
-  },
-  reviewCommentBox: {
-    marginTop: 16,
-    backgroundColor: '#ffffff',
     borderRadius: 12,
-    padding: 12,
-    borderLeftWidth: 4,
-    borderLeftColor: '#3b82f6',
+    marginLeft: 4,
   },
-  reviewCommentLabel: {
-    fontSize: 13,
-    fontWeight: '800',
-    color: '#3b82f6',
-    marginBottom: 4,
-  },
-  reviewCommentText: {
-    fontSize: 14,
-    color: '#334155',
-    lineHeight: 20,
-  },
-  noEvidenceText: {
-    fontSize: 14,
-    color: '#64748b',
-    textAlign: 'center',
-    fontStyle: 'italic',
-  },
-  closeBtn: {
-    width: '100%',
-    backgroundColor: '#f1f5f9',
-    paddingVertical: 16,
-    borderRadius: 16,
-    alignItems: 'center',
-  },
-  closeBtnText: {
-    fontSize: 16,
-    fontWeight: '700',
-    color: '#475569',
-  },
-  emptyState: {
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginTop: 80,
-    paddingHorizontal: 20,
-  },
-  emptyIconBox: {
-    width: 100,
-    height: 100,
-    borderRadius: 50,
+  heroAlertText: { color: '#fee2e2', fontSize: 12, fontWeight: '800' },
+  progressTrack: { height: 8, borderRadius: 4, backgroundColor: 'rgba(255,255,255,0.15)', marginTop: 14, overflow: 'hidden' },
+  progressFill: { height: 8, borderRadius: 4, backgroundColor: '#4ade80' },
+  heroProgress: { color: '#cbd5e1', fontSize: 13, marginTop: 6 },
+
+  // Pestañas
+  tabs: {
+    flexDirection: 'row',
     backgroundColor: '#ffffff',
+    marginHorizontal: 16,
+    marginTop: -28,
+    padding: 6,
+    borderRadius: 18,
+    gap: 6,
+    shadowColor: '#0f172a',
+    shadowOffset: { width: 0, height: 8 },
+    shadowOpacity: 0.08,
+    shadowRadius: 16,
+    elevation: 6,
+  },
+  tab: { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, height: 46, borderRadius: 13 },
+  tabActive: { backgroundColor: NAVY },
+  tabText: { fontSize: 15, fontWeight: '700', color: '#475569' },
+  tabTextActive: { color: '#ffffff' },
+  tabCount: { minWidth: 24, height: 24, borderRadius: 12, paddingHorizontal: 6, backgroundColor: '#f1f5f9', alignItems: 'center', justifyContent: 'center' },
+  tabCountActive: { backgroundColor: 'rgba(255,255,255,0.22)' },
+  tabCountText: { fontSize: 12, fontWeight: '800', color: '#475569' },
+
+  // Lista compacta
+  list: { paddingHorizontal: 16, paddingTop: 16 },
+  hint: { fontSize: 13, color: '#64748b', marginBottom: 10, marginLeft: 2 },
+  card: {
+    flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'center',
-    marginBottom: 20,
-    shadowColor: '#000',
+    gap: 14,
+    backgroundColor: '#ffffff',
+    borderRadius: 18,
+    padding: 12,
+    marginBottom: 10,
+    shadowColor: '#0f172a',
     shadowOffset: { width: 0, height: 4 },
     shadowOpacity: 0.05,
     shadowRadius: 10,
     elevation: 2,
   },
-  emptyTitle: {
-    fontSize: 22,
-    fontWeight: '800',
-    color: '#0f172a',
-    marginBottom: 8,
+  cardVencida: { borderWidth: 1.5, borderColor: '#fecaca' },
+  dayBox: { width: 62, height: 66, borderRadius: 14, alignItems: 'center', justifyContent: 'center' },
+  dayTop: { fontSize: 10, fontWeight: '800', textTransform: 'uppercase', letterSpacing: 0.4 },
+  dayNum: { fontSize: 24, fontWeight: '900', lineHeight: 28 },
+  dayBottom: { fontSize: 10, fontWeight: '700' },
+  cardInfo: { flex: 1 },
+  cardTitle: { fontSize: 15, fontWeight: '800', color: '#0f172a', lineHeight: 20 },
+  cardSub: { fontSize: 13, fontWeight: '700', marginTop: 4 },
+  cardSubMuted: { fontSize: 13, color: '#64748b', flexShrink: 1 },
+  doneRow: { flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 4, flexWrap: 'wrap' },
+
+  // Vacío
+  empty: { alignItems: 'center', marginTop: 28, paddingHorizontal: 24 },
+  emptyIcon: { width: 80, height: 80, borderRadius: 40, backgroundColor: '#ecfdf5', alignItems: 'center', justifyContent: 'center', marginBottom: 14 },
+  emptyTitle: { fontSize: 18, fontWeight: '800', color: '#0f172a', marginBottom: 6 },
+  emptyText: { fontSize: 14, color: '#64748b', textAlign: 'center' },
+
+  // Hoja de detalle
+  sheetOverlay: { flex: 1, justifyContent: 'flex-end' },
+  sheetBackdrop: { ...StyleSheet.absoluteFill, backgroundColor: 'rgba(15,23,42,0.45)' },
+  sheet: {
+    backgroundColor: '#ffffff',
+    borderTopLeftRadius: 26,
+    borderTopRightRadius: 26,
+    paddingHorizontal: 20,
+    paddingTop: 10,
+    paddingBottom: 24,
+    maxHeight: '88%',
   },
-  emptySubtitle: {
-    fontSize: 15,
-    color: '#64748b',
-    textAlign: 'center',
-    lineHeight: 22,
-  },
+  sheetHandle: { alignSelf: 'center', width: 44, height: 5, borderRadius: 3, backgroundColor: '#cbd5e1', marginBottom: 16 },
+  sheetStatus: { alignSelf: 'flex-start', flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 10, paddingVertical: 5, borderRadius: 10 },
+  sheetStatusText: { fontSize: 13, fontWeight: '800' },
+  sheetTitle: { fontSize: 22, fontWeight: '800', color: '#0f172a', marginTop: 10, lineHeight: 28 },
+  sheetSection: { fontSize: 13, fontWeight: '800', color: '#475569', textTransform: 'uppercase', letterSpacing: 0.5, marginTop: 18, marginBottom: 8 },
+  sheetDesc: { fontSize: 15, color: '#334155', lineHeight: 22, marginTop: 4 },
+  infoBox: { backgroundColor: '#f8fafc', borderRadius: 14, paddingHorizontal: 14, paddingVertical: 4, marginTop: 14 },
+  infoRow: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 10 },
+  infoLabel: { fontSize: 14, color: '#64748b', width: 92 },
+  infoValue: { flex: 1, fontSize: 14, color: '#0f172a', fontWeight: '700', textAlign: 'right' },
+  actionsGrid: { flexDirection: 'row', gap: 12 },
+  actionTile: { flex: 1, borderRadius: 16, borderWidth: 1, padding: 14, gap: 6 },
+  actionIcon: { width: 42, height: 42, borderRadius: 12, alignItems: 'center', justifyContent: 'center', marginBottom: 4 },
+  actionTitle: { fontSize: 16, fontWeight: '800', color: '#0f172a' },
+  actionHint: { fontSize: 12, color: '#64748b' },
+  reviewBox: { borderRadius: 14, padding: 14, marginTop: 14, borderLeftWidth: 4 },
+  reviewOk: { backgroundColor: '#f0fdf4', borderLeftColor: '#22c55e' },
+  reviewObs: { backgroundColor: '#fef2f2', borderLeftColor: '#ef4444' },
+  reviewLabel: { fontSize: 12, fontWeight: '800', color: '#475569', marginBottom: 4 },
+  reviewText: { fontSize: 14, color: '#334155', lineHeight: 20 },
+  bigBtn: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, height: 52, borderRadius: 14 },
+  bigBtnText: { color: '#ffffff', fontSize: 16, fontWeight: '800' },
+  sheetClose: { alignSelf: 'center', marginTop: 8, paddingVertical: 10, paddingHorizontal: 24 },
+  sheetCloseText: { color: '#64748b', fontSize: 15, fontWeight: '700' },
 });

@@ -12,6 +12,7 @@ import dashboardRoutes from './modules/dashboard/dashboard.routes';
 
 // Middleware de error global
 import { errorHandler } from './middlewares/errorHandler.middleware';
+import { MAX_FILE_SIZE_MB, ALLOWED_EXTENSIONS } from './middlewares/upload.middleware';
 
 const app = express();
 
@@ -35,6 +36,14 @@ app.use(express.urlencoded({ extended: true, limit: '50mb' }));
 
 // Servir archivos estáticos (archivos subidos)
 app.use('/uploads', express.static(path.join(__dirname, '..', 'uploads')));
+
+// ── Configuración pública para la app (límites de carga) ────
+app.get('/api/config', (_req, res) => {
+  res.json({
+    success: true,
+    data: { maxFileSizeMB: MAX_FILE_SIZE_MB, allowedExtensions: ALLOWED_EXTENSIONS },
+  });
+});
 
 // ── Rutas ───────────────────────────────────────────────────
 app.use('/api/auth', authRoutes);

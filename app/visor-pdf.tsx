@@ -20,9 +20,10 @@ export default function VisorPDFScreen() {
 
   useEffect(() => {
     loadPdf();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const loadPdf = async () => {
+  async function loadPdf() {
     try {
       setLoading(true);
       setError(false);
@@ -85,7 +86,7 @@ export default function VisorPDFScreen() {
         dialogTitle: title || 'Compartir PDF',
       });
       setCompartiendo(false);
-    } catch (e) {
+    } catch {
       setCompartiendo(false);
       Alert.alert('Error', 'No se pudo compartir el archivo.');
     }
@@ -284,7 +285,7 @@ const styles = StyleSheet.create({
     backgroundColor: '#525659',
   },
   loaderOverlay: {
-    ...StyleSheet.absoluteFillObject,
+    ...StyleSheet.absoluteFill,
     backgroundColor: '#f1f5f9',
     alignItems: 'center',
     justifyContent: 'center',

@@ -154,3 +154,20 @@ export const CACES_CATEGORIES: Category[] = [
 ];
 
 export const YEARS = ['2025', '2024', '2023'];
+
+export interface IndicadorPlano {
+  code: string; // "3.1.2"
+  name: string; // "Formación y capacitación docente"
+  ruta: string; // "3. Profesores › 3.1 Titulación y formación"
+}
+
+/** Todos los indicadores en una lista, para buscarlos por código o nombre. */
+export const INDICADORES_PLANOS: IndicadorPlano[] = CACES_CATEGORIES.flatMap(categoria =>
+  categoria.subcategories.flatMap(sub =>
+    sub.indicators.map(ind => ({
+      code: ind.id,
+      name: ind.name.replace(/^[\d.]+\s*/, ''),
+      ruta: `${categoria.name} › ${sub.name}`,
+    }))
+  )
+);
