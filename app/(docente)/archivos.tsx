@@ -1,174 +1,197 @@
-import React, { useMemo, useState, useRef, useEffect } from 'react';
-import { View, Text, StyleSheet, ScrollView, TextInput, TouchableOpacity, Modal, Animated, Alert, ActivityIndicator } from 'react-native';
-import { Ionicons, MaterialIcons } from '@expo/vector-icons';
-import { useRouter } from 'expo-router';
+import React, { useMemo, useState, useEffect } from 'react';
+import { View, Text, StyleSheet, ScrollView, TextInput, TouchableOpacity, Modal, Alert, ActivityIndicator } from 'react-native';
+import { Ionicons } from '@expo/vector-icons';
+import { useLocalSearchParams, useRouter } from 'expo-router';
 import { Evidence, useData } from '../../contexts/DataContext';
+import { periodoActual } from '../../utils/periodos';
+import { ArchivoMuyGrandeError, mensajeDeError } from '../../utils/archivos';
 import { useAuth } from '../../contexts/AuthContext';
 import * as DocumentPicker from 'expo-document-picker';
 import Toast from 'react-native-toast-message';
 import * as Sharing from 'expo-sharing';
 import * as FileSystem from 'expo-file-system/legacy';
+import { SERVER_BASE_URL } from '../../services/api';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
 type StatusFilter = 'Todos' | 'Pendiente' | 'Validado' | 'Observado' | 'Escaneado';
 const FILTERS: StatusFilter[] = ['Todos', 'Pendiente', 'Validado', 'Observado', 'Escaneado'];
 
+// Orden y aspecto de los filtros en la fila deslizable.
+const FILTER_CHIPS: { key: StatusFilter; label: string; icon: keyof typeof Ionicons.glyphMap; color: string }[] = [
+  { key: 'Todos', label: 'Todos', icon: 'albums', color: '#1e2d4a' },
+  { key: 'Pendiente', label: 'Pendientes', icon: 'time', color: '#d97706' },
+  { key: 'Observado', label: 'Observados', icon: 'alert-circle', color: '#dc2626' },
+  { key: 'Validado', label: 'Validados', icon: 'checkmark-circle', color: '#16a34a' },
+  { key: 'Escaneado', label: 'Escaneados', icon: 'scan', color: '#7c3aed' },
+];
+
+const TODOS_LOS_PERIODOS = 'Todos los períodos';
+
+const STATUS_STYLE: Record<string, { color: string; bg: string; icon: keyof typeof Ionicons.glyphMap; text: string }> = {
+  Validado: { color: '#15803d', bg: '#dcfce7', icon: 'checkmark-circle', text: 'Validado' },
+  Observado: { color: '#b91c1c', bg: '#fee2e2', icon: 'alert-circle', text: 'Observado' },
+  Pendiente: { color: '#b45309', bg: '#fef3c7', icon: 'time', text: 'Pendiente' },
+};
+
+const estadoDe = (status: string) => STATUS_STYLE[status] ?? STATUS_STYLE.Pendiente;
+
+const getFileIconData = (fileName: string) => {
+  const ext = fileName.split('.').pop()?.toLowerCase();
+  if (ext === 'pdf') return { bg: '#fee2e2', color: '#dc2626', text: 'PDF', icon: 'document-text' as const };
+  if (ext === 'doc' || ext === 'docx') return { bg: '#dbeafe', color: '#2563eb', text: 'DOC', icon: 'document' as const };
+  return { bg: '#dcfce7', color: '#16a34a', text: 'IMG', icon: 'image' as const };
+};
+
+const formatearFecha = (iso: string) =>
+  new Date(iso).toLocaleDateString('es-EC', { day: '2-digit', month: 'short', year: 'numeric' });
+
+const esEscaneado = (doc: Evidence) => !!(doc.scanned || doc.origen === 'escaneado');
+
+const avisarErrorDeSubida = (err: unknown, titulo: string) => {
+  if (err instanceof ArchivoMuyGrandeError) {
+    Alert.alert('Archivo demasiado grande', err.message);
+    return;
+  }
+  Toast.show({ type: 'error', text1: titulo, text2: mensajeDeError(err) });
+};
+
 export default function ArchivosScreen() {
-  const { evidences, deleteEvidence, uploadEvidence } = useData();
+  const { evidences, deleteEvidence, uploadEvidence, corregirEvidencia } = useData();
   const { user } = useAuth();
   const router = useRouter();
+  // Llega desde las tarjetas del Inicio (p. ej. ?filtro=Pendiente); "t" fuerza el cambio aunque se repita.
+  const { filtro, t } = useLocalSearchParams<{ filtro?: string; t?: string }>();
 
   const [search, setSearch] = useState('');
   const [filter, setFilter] = useState<StatusFilter>('Todos');
-  
-  const [showFabMenu, setShowFabMenu] = useState(false);
-  const fabAnim = useRef(new Animated.Value(0)).current;
-  const fabRotation = useRef(new Animated.Value(0)).current;
+  const [periodoFiltro, setPeriodoFiltro] = useState(TODOS_LOS_PERIODOS);
+  const [showPeriodSheet, setShowPeriodSheet] = useState(false);
 
-
-
-  // Preview Modal
+  // Detalle de respaldo cuando el archivo no se puede abrir
   const [modalVisible, setModalVisible] = useState(false);
   const [archivoSeleccionado, setArchivoSeleccionado] = useState<Evidence | null>(null);
 
-  // Download state
   const [descargandoId, setDescargandoId] = useState<string | null>(null);
-
-  // Long press context menu
   const [menuDocId, setMenuDocId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (filtro && (FILTERS as string[]).includes(filtro)) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect
+      setFilter(filtro as StatusFilter);
+    }
+  }, [filtro, t]);
 
   const previsualizarArchivo = async (doc: Evidence) => {
     const ext = doc.fileName.split('.').pop()?.toLowerCase();
     const isPdf = ext === 'pdf';
 
-    // ── Para PDFs: abrir en el visor interno ──
+    // ── PDF: visor interno ──
     if (isPdf) {
       try {
         setDescargandoId(doc.id);
-
-        // Si tiene URI local y el archivo existe, usarlo
         const localUri = doc.uri || (doc as any).uriLocal;
         if (localUri && localUri.startsWith('file://')) {
           const info = await FileSystem.getInfoAsync(localUri);
           if (info.exists) {
             setDescargandoId(null);
-            router.push({
-              pathname: '/visor-pdf',
-              params: { uri: localUri, title: doc.fileName },
-            });
+            router.push({ pathname: '/visor-pdf', params: { uri: localUri, title: doc.fileName } });
             return;
           }
         }
-
-        // Si tiene URL del backend
         if (doc.fileUrl) {
           setDescargandoId(null);
-          // fileUrl puede venir como URL completa o como ruta relativa
-          const { SERVER_BASE_URL } = require('../../services/api');
           const fullUrl = doc.fileUrl.startsWith('http') ? doc.fileUrl : `${SERVER_BASE_URL}${doc.fileUrl}`;
-          router.push({
-            pathname: '/visor-pdf',
-            params: { remoteUrl: fullUrl, title: doc.fileName },
-          });
+          router.push({ pathname: '/visor-pdf', params: { remoteUrl: fullUrl, title: doc.fileName } });
           return;
         }
-
-        // Fallback: mostrar modal de detalles
         setDescargandoId(null);
         setArchivoSeleccionado(doc);
         setModalVisible(true);
-      } catch (error) {
+      } catch {
         setDescargandoId(null);
         Alert.alert('Error', 'No se pudo abrir el archivo.');
       }
       return;
     }
 
-    // ── Para archivos NO-PDF: mantener comportamiento original (Sharing) ──
+    // ── Otros formatos: compartir con una app del teléfono ──
     try {
       setDescargandoId(doc.id);
-
-      // 1. Si tiene URI local y el archivo existe, abrirlo directamente
       const localUri = doc.uri || (doc as any).uriLocal;
       if (localUri && localUri.startsWith('file://')) {
         const info = await FileSystem.getInfoAsync(localUri);
         if (info.exists) {
-          await Sharing.shareAsync(localUri, {
-            mimeType: 'application/pdf',
-            dialogTitle: doc.fileName,
-          });
+          await Sharing.shareAsync(localUri, { mimeType: 'application/pdf', dialogTitle: doc.fileName });
           setDescargandoId(null);
           return;
         }
       }
-
-      // 2. Si tiene URL del backend, descargar al dispositivo y abrir
       if (doc.fileUrl) {
         const token = await AsyncStorage.getItem('@auth_token');
         const destino = FileSystem.cacheDirectory + doc.fileName;
-
         const downloadOptions: FileSystem.DownloadOptions = {};
-        if (token) {
-          downloadOptions.headers = { Authorization: `Bearer ${token}` };
-        }
-
-        const { uri } = await FileSystem.downloadAsync(
-          doc.fileUrl,
-          destino,
-          downloadOptions
-        );
-
-        const mimeType = (ext === 'doc' || ext === 'docx') ? 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+        if (token) downloadOptions.headers = { Authorization: `Bearer ${token}` };
+        const { uri } = await FileSystem.downloadAsync(doc.fileUrl, destino, downloadOptions);
+        const mimeType = (ext === 'doc' || ext === 'docx')
+          ? 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
           : 'application/octet-stream';
-
-        await Sharing.shareAsync(uri, {
-          mimeType,
-          dialogTitle: doc.fileName,
-        });
-
+        await Sharing.shareAsync(uri, { mimeType, dialogTitle: doc.fileName });
         setDescargandoId(null);
         return;
       }
-
-      // 3. Fallback: mostrar modal de detalles
       setDescargandoId(null);
       setArchivoSeleccionado(doc);
       setModalVisible(true);
-    } catch (error) {
+    } catch {
       setDescargandoId(null);
       Alert.alert('Error', 'No se pudo abrir el archivo. Verifica tu conexión a internet.');
     }
   };
+
   const myEvidences = useMemo(() => evidences.filter(e => e.docenteId === user?.id), [evidences, user?.id]);
 
+  const conteos = useMemo(() => ({
+    Todos: myEvidences.length,
+    Pendiente: myEvidences.filter(e => e.status === 'Pendiente').length,
+    Validado: myEvidences.filter(e => e.status === 'Validado').length,
+    Observado: myEvidences.filter(e => e.status === 'Observado').length,
+    Escaneado: myEvidences.filter(esEscaneado).length,
+  }), [myEvidences]);
+
+  // Períodos con documentos, del más reciente al más antiguo, con su cantidad.
+  const periodos = useMemo(() => {
+    const mapa = new Map<string, number>();
+    myEvidences.forEach(e => { if (e.periodo) mapa.set(e.periodo, (mapa.get(e.periodo) ?? 0) + 1); });
+    return [...mapa.entries()].sort((a, b) => b[0].localeCompare(a[0]));
+  }, [myEvidences]);
+
   const visibleDocs = useMemo(() => {
+    const termino = search.trim().toLowerCase();
     return myEvidences.filter(doc => {
-      const matchSearch = doc.fileName.toLowerCase().includes(search.toLowerCase());
-      const isScanned = doc.scanned || doc.origen === 'escaneado';
-      const isIA = doc.iaGenerated || doc.origen === 'ia';
-      
-      let matchFilter = false;
-      if (filter === 'Todos') matchFilter = true;
-      else if ((filter as string) === 'Escaneado') matchFilter = isScanned;
-      else if ((filter as string) === 'Con IA') matchFilter = isIA;
-      else matchFilter = doc.status === filter;
-
-      return matchSearch && matchFilter;
+      // Nombre de archivo, código CACES ("3.1.2") o nombre del indicador
+      const matchSearch = !termino || [doc.fileName, doc.indicatorCode, doc.indicatorName]
+        .some(campo => typeof campo === 'string' && campo.toLowerCase().includes(termino));
+      const matchPeriodo = periodoFiltro === TODOS_LOS_PERIODOS || doc.periodo === periodoFiltro;
+      const matchFilter =
+        filter === 'Todos' ? true :
+        filter === 'Escaneado' ? esEscaneado(doc) :
+        doc.status === filter;
+      return matchSearch && matchFilter && matchPeriodo;
     });
-  }, [myEvidences, search, filter]);
+  }, [myEvidences, search, filter, periodoFiltro]);
 
-  const validadosCount = myEvidences.filter(e => e.status === 'Validado').length;
-  const observadosCount = myEvidences.filter(e => e.status === 'Observado').length;
+  // Lo que necesita corrección va primero, en su propia sección.
+  const observados = visibleDocs.filter(d => d.status === 'Observado');
+  const resto = visibleDocs.filter(d => d.status !== 'Observado');
+  const hayFiltros = filter !== 'Todos' || periodoFiltro !== TODOS_LOS_PERIODOS || search.trim() !== '';
 
-  useEffect(() => {
-    Animated.parallel([
-      Animated.spring(fabAnim, { toValue: showFabMenu ? 1 : 0, useNativeDriver: true, friction: 7, tension: 60 }),
-      Animated.timing(fabRotation, { toValue: showFabMenu ? 1 : 0, duration: 250, useNativeDriver: true }),
-    ]).start();
-  }, [showFabMenu]);
+  const limpiarFiltros = () => {
+    setFilter('Todos');
+    setPeriodoFiltro(TODOS_LOS_PERIODOS);
+    setSearch('');
+  };
 
   const handleSubirDirecto = async () => {
-    setShowFabMenu(false);
     try {
       const result = await DocumentPicker.getDocumentAsync();
       if (!result.canceled && result.assets.length > 0) {
@@ -177,169 +200,167 @@ export default function ArchivosScreen() {
           docenteId: user?.id || '1',
           docenteName: user?.name || 'Prof. Pablo Mora',
           documentType: 'Otro',
-          periodo: '2025',
+          periodo: periodoActual(),
           fileName: file.name,
           fileUri: file.uri,
+          fileSize: file.size,
         });
         Toast.show({ type: 'success', text1: 'Archivo subido correctamente' });
       }
-    } catch (e) {
-      Toast.show({ type: 'error', text1: 'Error al subir archivo' });
+    } catch (err) {
+      avisarErrorDeSubida(err, 'No se pudo subir el archivo');
     }
   };
 
-  const handleCorregir = async (docId: string) => {
+  // Reemplaza el archivo observado conservando tipo, período, indicador y actividad.
+  const handleCorregir = async (doc: Evidence) => {
     try {
       const result = await DocumentPicker.getDocumentAsync();
       if (!result.canceled && result.assets.length > 0) {
-        // Eliminar la evidencia anterior y subir la corrección
-        deleteEvidence(docId);
         const file = result.assets[0];
-        await uploadEvidence({
-          docenteId: user?.id || '1',
-          docenteName: user?.name || 'Prof. Pablo Mora',
-          documentType: 'Otro',
-          periodo: '2025',
-          fileName: file.name,
-          fileUri: file.uri,
-        });
-        Toast.show({ type: 'success', text1: 'Archivo corregido subido correctamente' });
+        await corregirEvidencia(doc, { uri: file.uri, name: file.name, size: file.size });
+        Toast.show({ type: 'success', text1: 'Versión corregida enviada', text2: 'Queda pendiente de revisión.' });
       }
-    } catch (e) {
-      Toast.show({ type: 'error', text1: 'Error al subir corrección' });
+    } catch (err) {
+      avisarErrorDeSubida(err, 'No se pudo enviar la corrección');
     }
   };
 
   const confirmDelete = (docId: string) => {
-    Alert.alert(
-      "Eliminar archivo",
-      "¿Estás seguro de que deseas eliminar este documento?",
-      [
-        { text: "Cancelar", style: "cancel" },
-        { 
-          text: "Eliminar", 
-          style: "destructive",
-          onPress: () => {
-            deleteEvidence(docId);
-            Toast.show({ type: 'success', text1: 'Archivo eliminado' });
-          }
-        }
-      ]
-    );
+    Alert.alert('Eliminar archivo', '¿Estás seguro de que deseas eliminar este documento?', [
+      { text: 'Cancelar', style: 'cancel' },
+      {
+        text: 'Eliminar',
+        style: 'destructive',
+        onPress: () => {
+          deleteEvidence(docId);
+          Toast.show({ type: 'success', text1: 'Archivo eliminado' });
+        },
+      },
+    ]);
   };
 
-
-
-  const getFileIconData = (fileName: string) => {
-    const ext = fileName.split('.').pop()?.toLowerCase();
-    if (ext === 'pdf') return { bg: '#fee2e2', color: '#dc2626', text: 'PDF', icon: 'document-text' };
-    if (ext === 'doc' || ext === 'docx') return { bg: '#dbeafe', color: '#2563eb', text: 'DOC', icon: 'document' };
-    return { bg: '#dcfce7', color: '#16a34a', text: 'IMG', icon: 'image' };
-  };
-
-  const getStatusData = (status: string) => {
-    if (status === 'Validado') return { color: '#15803d', bg: '#dcfce7', text: 'Validado', icon: 'checkmark-circle' };
-    if (status === 'Observado') return { color: '#dc2626', bg: '#fef2f2', text: 'Observado', icon: 'alert-circle' };
-    return { color: '#d97706', bg: '#fef9c3', text: 'Pendiente', icon: 'time' };
-  };
-
-  // Determina el estado de sincronización del archivo
-  const getSyncStatus = (doc: Evidence) => {
-    const hasRemoteUrl = !!doc.fileUrl;
-    const hasLocalUri = !!(doc.uri || (doc as any).uriLocal);
-
-    if (hasRemoteUrl && hasLocalUri) return { icon: 'cloud-done', color: '#16a34a', label: 'Sincronizado' };
-    if (hasRemoteUrl) return { icon: 'cloud-done', color: '#16a34a', label: 'En servidor' };
-    if (hasLocalUri) return { icon: 'cloud-upload', color: '#9ca3af', label: 'Solo local' };
-    return { icon: 'cloud-done', color: '#16a34a', label: 'Subido' };
-  };
-
+  // ── Tarjeta de documento ─────────────────────────────────
   const renderDoc = (doc: Evidence) => {
     const iconData = getFileIconData(doc.fileName);
-    const statusData = getStatusData(doc.status);
-    const isScanned = doc.scanned || doc.origen === 'escaneado';
-    const isIA = doc.iaGenerated || doc.origen === 'ia';
-    const syncStatus = getSyncStatus(doc);
+    const estado = estadoDe(doc.status);
+    const isObservado = doc.status === 'Observado';
     const isDownloading = descargandoId === doc.id;
     const isMenuOpen = menuDocId === doc.id;
 
-    let leftBorderColor = '#3b82f6';
-    if (doc.status === 'Validado') leftBorderColor = '#15803d';
-    if (doc.status === 'Observado') leftBorderColor = '#dc2626';
-
     return (
-      <View key={doc.id}>
+      <View key={doc.id} style={[styles.card, isObservado && styles.cardObservado]}>
+        <View style={styles.cardMain}>
         <TouchableOpacity
-          activeOpacity={0.7}
+          style={styles.cardTouch}
+          activeOpacity={0.75}
           onPress={() => { setMenuDocId(null); previsualizarArchivo(doc); }}
           onLongPress={() => setMenuDocId(isMenuOpen ? null : doc.id)}
           disabled={isDownloading}
+          accessibilityRole="button"
+          accessibilityLabel={`Abrir ${doc.fileName}, ${estado.text}`}
         >
-          <View style={[styles.docCard, { borderLeftColor: leftBorderColor }]}>
-            <View style={styles.docRow}>
-              {/* Ícono tipo de archivo */}
-              <View style={[styles.typeIconBox, { backgroundColor: iconData.bg }]}>
-                <Text style={[styles.typeIconLabel, { color: iconData.color }]}>{iconData.text}</Text>
-                <Ionicons name={iconData.icon as any} size={14} color={iconData.color} />
-              </View>
+          <View style={[styles.typeTile, { backgroundColor: iconData.bg }]}>
+            <Ionicons name={iconData.icon} size={20} color={iconData.color} />
+            <Text style={[styles.typeTileText, { color: iconData.color }]}>{iconData.text}</Text>
+          </View>
 
-              {/* Info central */}
-              <View style={styles.docInfo}>
-                <View style={styles.docNameRow}>
-                  <Text style={styles.docName} numberOfLines={1}>{doc.fileName}</Text>
-                  {(isScanned || isIA) && (
-                    <Text style={styles.originEmoji}>{isIA ? '✨' : '📷'}</Text>
-                  )}
-                </View>
-                <Text style={styles.docMeta} numberOfLines={1}>
-                  {doc.documentType} • {new Date(doc.date).toLocaleDateString('es-EC', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' })}
-                </Text>
-              </View>
+          <View style={styles.cardInfo}>
+            <Text style={styles.cardName} numberOfLines={2}>{doc.fileName}</Text>
 
-              {/* Status badge + sync */}
-              <View style={styles.docRightSection}>
-                <View style={[styles.statusPill, { backgroundColor: statusData.bg }]}>
-                  <Ionicons name={statusData.icon as any} size={12} color={statusData.color} />
-                  <Text style={[styles.statusPillText, { color: statusData.color }]}>{statusData.text}</Text>
-                </View>
-                <View style={styles.syncRow}>
-                  <MaterialIcons name={syncStatus.icon as any} size={12} color={syncStatus.color} />
-                  {isDownloading && (
-                    <ActivityIndicator size="small" color="#2563eb" style={{ marginLeft: 4 }} />
-                  )}
-                </View>
+            <View style={styles.tagsRow}>
+              <View style={[styles.statusTag, { backgroundColor: estado.bg }]}>
+                <Ionicons name={estado.icon} size={12} color={estado.color} />
+                <Text style={[styles.statusTagText, { color: estado.color }]}>{estado.text}</Text>
               </View>
+              {!!doc.indicatorCode && (
+                <View style={styles.tag}>
+                  <Ionicons name="bookmark" size={11} color="#1d4ed8" />
+                  <Text style={[styles.tagText, { color: '#1d4ed8' }]}>CACES {doc.indicatorCode}</Text>
+                </View>
+              )}
+              {!!doc.periodo && (
+                <View style={styles.tag}>
+                  <Ionicons name="calendar-outline" size={11} color="#475569" />
+                  <Text style={styles.tagText}>{doc.periodo}</Text>
+                </View>
+              )}
+              {esEscaneado(doc) && (
+                <View style={styles.tag}>
+                  <Ionicons name="scan" size={11} color="#7c3aed" />
+                  <Text style={[styles.tagText, { color: '#7c3aed' }]}>Escaneado</Text>
+                </View>
+              )}
             </View>
 
-            {/* Observación inline (solo si Observado con comentario) */}
-            {doc.status === 'Observado' && doc.comment && (
-              <View style={styles.obsBox}>
-                <Text style={styles.obsText} numberOfLines={1}>💬 &quot;{doc.comment}&quot;</Text>
-              </View>
-            )}
+            <Text style={styles.cardDate}>{doc.documentType} · Subido el {formatearFecha(doc.date)}</Text>
           </View>
         </TouchableOpacity>
 
-        {/* Menú contextual (long press) */}
-        {isMenuOpen && (
-          <View style={styles.contextMenu}>
-            <TouchableOpacity style={styles.contextMenuItem} onPress={() => { setMenuDocId(null); previsualizarArchivo(doc); }}>
-              <Ionicons name="eye-outline" size={18} color="#2563eb" />
-              <Text style={[styles.contextMenuText, { color: '#2563eb' }]}>Ver archivo</Text>
+          {isDownloading ? (
+            <ActivityIndicator size="small" color="#2563eb" style={styles.moreBtn} />
+          ) : (
+            <TouchableOpacity
+              style={styles.moreBtn}
+              onPress={() => setMenuDocId(isMenuOpen ? null : doc.id)}
+              hitSlop={8}
+              accessibilityRole="button"
+              accessibilityLabel={`Más opciones para ${doc.fileName}`}
+            >
+              <Ionicons name={isMenuOpen ? 'close' : 'ellipsis-vertical'} size={18} color="#64748b" />
             </TouchableOpacity>
-            <TouchableOpacity style={styles.contextMenuItem} onPress={() => { setMenuDocId(null); Toast.show({ type: 'info', text1: 'Simulando compartir...' }); }}>
-              <Ionicons name="share-outline" size={18} color="#475569" />
-              <Text style={styles.contextMenuText}>Compartir</Text>
-            </TouchableOpacity>
-            {doc.status === 'Observado' ? (
-              <TouchableOpacity style={styles.contextMenuItem} onPress={() => { setMenuDocId(null); handleCorregir(doc.id); }}>
-                <Ionicons name="refresh-outline" size={18} color="#dc2626" />
-                <Text style={[styles.contextMenuText, { color: '#dc2626' }]}>Corregir</Text>
+          )}
+        </View>
+
+        {/* Observado: motivo completo y acción principal grande */}
+        {isObservado && (
+          <View style={styles.fixArea}>
+            <View style={styles.fixReason}>
+              <Ionicons name="chatbubble-ellipses" size={16} color="#b91c1c" style={{ marginTop: 1 }} />
+              <Text style={styles.fixReasonText} numberOfLines={3}>
+                {doc.comment || 'El revisor marcó este documento como observado.'}
+              </Text>
+            </View>
+            <View style={styles.fixActions}>
+              <TouchableOpacity
+                style={styles.fixBtn}
+                activeOpacity={0.85}
+                onPress={() => { setMenuDocId(null); handleCorregir(doc); }}
+                accessibilityRole="button"
+                accessibilityLabel={`Corregir ${doc.fileName}`}
+              >
+                <Ionicons name="cloud-upload" size={17} color="#fff" />
+                <Text style={styles.fixBtnText}>Corregir ahora</Text>
               </TouchableOpacity>
-            ) : (
-              <TouchableOpacity style={styles.contextMenuItem} onPress={() => { setMenuDocId(null); confirmDelete(doc.id); }}>
-                <Ionicons name="trash-outline" size={18} color="#dc2626" />
-                <Text style={[styles.contextMenuText, { color: '#dc2626' }]}>Eliminar</Text>
+              <TouchableOpacity
+                style={styles.detailBtn}
+                activeOpacity={0.7}
+                onPress={() => router.push({ pathname: '/(docente)/detalle-archivo', params: { id: doc.id } })}
+              >
+                <Text style={styles.detailBtnText}>Ver detalle</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        )}
+
+        {/* Acciones secundarias, visibles con el botón ⋯ */}
+        {isMenuOpen && (
+          <View style={styles.menuRow}>
+            <TouchableOpacity style={styles.menuBtn} onPress={() => { setMenuDocId(null); previsualizarArchivo(doc); }}>
+              <Ionicons name="eye-outline" size={17} color="#2563eb" />
+              <Text style={[styles.menuBtnText, { color: '#2563eb' }]}>Ver</Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              style={styles.menuBtn}
+              onPress={() => { setMenuDocId(null); router.push({ pathname: '/(docente)/detalle-archivo', params: { id: doc.id } }); }}
+            >
+              <Ionicons name="information-circle-outline" size={17} color="#475569" />
+              <Text style={styles.menuBtnText}>Detalle</Text>
+            </TouchableOpacity>
+            {!isObservado && (
+              <TouchableOpacity style={styles.menuBtn} onPress={() => { setMenuDocId(null); confirmDelete(doc.id); }}>
+                <Ionicons name="trash-outline" size={17} color="#dc2626" />
+                <Text style={[styles.menuBtnText, { color: '#dc2626' }]}>Eliminar</Text>
               </TouchableOpacity>
             )}
           </View>
@@ -348,183 +369,218 @@ export default function ArchivosScreen() {
     );
   };
 
-  const rotateInterpolate = fabRotation.interpolate({
-    inputRange: [0, 1],
-    outputRange: ['0deg', '45deg'],
-  });
+  const resumen =
+    conteos.Observado > 0
+      ? `${conteos.Observado} ${conteos.Observado === 1 ? 'requiere' : 'requieren'} corrección · ${conteos.Validado} validados`
+      : `${conteos.Pendiente} pendientes · ${conteos.Validado} validados`;
 
   return (
     <View style={styles.container}>
-      {/* Summary Header */}
-      <View style={styles.summaryBar}>
-        <Text style={styles.summaryText}>
-          {myEvidences.length} documentos • {validadosCount} validados • {observadosCount} observados
-        </Text>
-      </View>
+      <ScrollView contentContainerStyle={styles.scroll} showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled" contentInsetAdjustmentBehavior="never">
 
-      <View style={styles.filtersSection}>
-        <View style={styles.searchBox}>
-          <Ionicons name="search" size={18} color="#64748b" />
-          <TextInput
-            style={styles.searchInput}
-            placeholder="Buscar por nombre..."
-            placeholderTextColor="#94a3b8"
-            value={search}
-            onChangeText={setSearch}
-          />
-        </View>
-
-        <View style={styles.filtersGrid}>
-          {FILTERS.map(f => (
-            <TouchableOpacity 
-              key={f} 
-              style={[styles.filterPill, filter === f && styles.filterPillActive]}
-              onPress={() => setFilter(f)}
-              activeOpacity={0.7}
-            >
-              <Text style={[styles.filterPillText, filter === f && styles.filterPillTextActive]}>{f}</Text>
-            </TouchableOpacity>
-          ))}
-        </View>
-      </View>
-
-      <ScrollView contentContainerStyle={styles.list}>
-        {visibleDocs.map(renderDoc)}
-        
-        {visibleDocs.length === 0 && (
-          <View style={styles.emptyState}>
-            <View style={styles.emptyIconBox}>
-              <Ionicons name="folder-open-outline" size={48} color="#94a3b8" />
+        {/* Cabecera: total y acciones principales siempre a la vista */}
+        <View style={styles.hero}>
+          {/* Azul extra por encima: en iOS, al rebotar la lista, se ve azul y no el fondo claro */}
+          <View style={styles.heroBleed} pointerEvents="none" />
+          <View style={styles.heroTop}>
+            <View>
+              <Text style={styles.heroLabel}>Tu repositorio</Text>
+              <View style={styles.heroCountRow}>
+                <Text style={styles.heroCount}>{conteos.Todos}</Text>
+                <Text style={styles.heroCountLabel}>{conteos.Todos === 1 ? 'documento' : 'documentos'}</Text>
+              </View>
+              <Text style={styles.heroSummary}>{resumen}</Text>
             </View>
-            <Text style={styles.emptyTitle}>¡Todo limpio!</Text>
-            <Text style={styles.emptySubtitle}>Aún no hay documentos aquí. Sube tu primer archivo o escanea uno nuevo para empezar.</Text>
-            <TouchableOpacity style={styles.emptyBtn} onPress={handleSubirDirecto} activeOpacity={0.85}>
-              <Ionicons name="cloud-upload" size={18} color="#fff" />
-              <Text style={styles.emptyBtnText}>Subir Documento</Text>
+            <View style={styles.heroIcon}>
+              <Ionicons name="folder-open" size={28} color="#93c5fd" />
+            </View>
+          </View>
+
+          <View style={styles.heroActions}>
+            <TouchableOpacity style={[styles.heroBtn, styles.heroBtnPrimary]} activeOpacity={0.85} onPress={handleSubirDirecto}>
+              <Ionicons name="cloud-upload" size={20} color="#1e2d4a" />
+              <Text style={styles.heroBtnPrimaryText}>Subir archivo</Text>
+            </TouchableOpacity>
+            <TouchableOpacity style={[styles.heroBtn, styles.heroBtnSecondary]} activeOpacity={0.85} onPress={() => router.push('/escaner')}>
+              <Ionicons name="scan" size={20} color="#ffffff" />
+              <Text style={styles.heroBtnSecondaryText}>Escanear</Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+
+        {/* Búsqueda + período en una sola tarjeta */}
+        <View style={styles.searchCard}>
+          <View style={styles.searchBox}>
+            <Ionicons name="search" size={18} color="#64748b" />
+            <TextInput
+              style={styles.searchInput}
+              placeholder="Nombre o código CACES"
+              placeholderTextColor="#94a3b8"
+              value={search}
+              onChangeText={setSearch}
+              autoCorrect={false}
+            />
+            {!!search && (
+              <TouchableOpacity onPress={() => setSearch('')} hitSlop={8} accessibilityLabel="Borrar búsqueda">
+                <Ionicons name="close-circle" size={18} color="#94a3b8" />
+              </TouchableOpacity>
+            )}
+          </View>
+          <TouchableOpacity
+            style={[styles.periodBtn, periodoFiltro !== TODOS_LOS_PERIODOS && styles.periodBtnActive]}
+            onPress={() => setShowPeriodSheet(true)}
+            accessibilityRole="button"
+            accessibilityLabel={`Período: ${periodoFiltro}`}
+          >
+            <Ionicons name="calendar" size={16} color={periodoFiltro !== TODOS_LOS_PERIODOS ? '#fff' : '#1e2d4a'} />
+            <Text
+              style={[styles.periodBtnText, periodoFiltro !== TODOS_LOS_PERIODOS && { color: '#fff' }]}
+              numberOfLines={1}
+            >
+              {periodoFiltro === TODOS_LOS_PERIODOS ? 'Período' : periodoFiltro}
+            </Text>
+          </TouchableOpacity>
+        </View>
+
+        {/* Filtros por estado: una sola fila, con cantidades */}
+        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chipsRow}>
+          {FILTER_CHIPS.map(chip => {
+            const activo = filter === chip.key;
+            return (
+              <TouchableOpacity
+                key={chip.key}
+                style={[styles.chip, activo && { backgroundColor: chip.color, borderColor: chip.color }]}
+                onPress={() => setFilter(chip.key)}
+                activeOpacity={0.8}
+                accessibilityRole="button"
+                accessibilityState={{ selected: activo }}
+              >
+                <Ionicons name={chip.icon} size={15} color={activo ? '#fff' : chip.color} />
+                <Text style={[styles.chipText, activo && { color: '#fff' }]}>{chip.label}</Text>
+                <View style={[styles.chipCount, activo && { backgroundColor: 'rgba(255,255,255,0.25)' }]}>
+                  <Text style={[styles.chipCountText, activo && { color: '#fff' }]}>{conteos[chip.key]}</Text>
+                </View>
+              </TouchableOpacity>
+            );
+          })}
+        </ScrollView>
+
+        {hayFiltros && (
+          <View style={styles.filterInfo}>
+            <Text style={styles.filterInfoText}>Mostrando {visibleDocs.length} de {myEvidences.length}</Text>
+            <TouchableOpacity onPress={limpiarFiltros} hitSlop={8}>
+              <Text style={styles.filterInfoLink}>Limpiar filtros</Text>
             </TouchableOpacity>
           </View>
         )}
+
+        <View style={styles.list}>
+          {observados.length > 0 && (
+            <>
+              <View style={styles.sectionHeader}>
+                <View style={[styles.sectionDot, { backgroundColor: '#dc2626' }]} />
+                <Text style={[styles.sectionTitle, { color: '#b91c1c' }]}>Requiere corrección ({observados.length})</Text>
+              </View>
+              {observados.map(renderDoc)}
+            </>
+          )}
+
+          {resto.length > 0 && (
+            <>
+              <View style={[styles.sectionHeader, observados.length > 0 && { marginTop: 12 }]}>
+                <View style={styles.sectionDot} />
+                <Text style={styles.sectionTitle}>
+                  {observados.length > 0 ? 'Otros documentos' : 'Documentos'} ({resto.length})
+                </Text>
+              </View>
+              {resto.map(renderDoc)}
+            </>
+          )}
+
+          {visibleDocs.length === 0 && (
+            <View style={styles.emptyState}>
+              <View style={styles.emptyIconBox}>
+                <Ionicons name={hayFiltros ? 'search' : 'folder-open-outline'} size={40} color="#94a3b8" />
+              </View>
+              <Text style={styles.emptyTitle}>{hayFiltros ? 'Sin resultados' : 'Aún no tienes documentos'}</Text>
+              <Text style={styles.emptySubtitle}>
+                {hayFiltros
+                  ? 'Ningún documento coincide con la búsqueda o los filtros.'
+                  : 'Sube un archivo o escanea un documento para empezar.'}
+              </Text>
+              {hayFiltros ? (
+                <TouchableOpacity style={styles.emptyBtn} onPress={limpiarFiltros} activeOpacity={0.85}>
+                  <Ionicons name="refresh" size={18} color="#fff" />
+                  <Text style={styles.emptyBtnText}>Limpiar filtros</Text>
+                </TouchableOpacity>
+              ) : (
+                <TouchableOpacity style={styles.emptyBtn} onPress={handleSubirDirecto} activeOpacity={0.85}>
+                  <Ionicons name="cloud-upload" size={18} color="#fff" />
+                  <Text style={styles.emptyBtnText}>Subir documento</Text>
+                </TouchableOpacity>
+              )}
+            </View>
+          )}
+        </View>
       </ScrollView>
 
-      {showFabMenu && (
-        <TouchableOpacity style={styles.fabOverlay} activeOpacity={1} onPress={() => setShowFabMenu(false)} />
-      )}
+      {/* Hoja de períodos */}
+      <Modal visible={showPeriodSheet} transparent animationType="slide" onRequestClose={() => setShowPeriodSheet(false)}>
+        <View style={styles.sheetOverlay}>
+          <TouchableOpacity style={styles.sheetBackdrop} activeOpacity={1} onPress={() => setShowPeriodSheet(false)} />
+          <View style={styles.sheet}>
+            <View style={styles.sheetHandle} />
+            <Text style={styles.sheetTitle}>Filtrar por período</Text>
+            {[[TODOS_LOS_PERIODOS, myEvidences.length] as [string, number], ...periodos].map(([p, n]) => {
+              const activo = periodoFiltro === p;
+              return (
+                <TouchableOpacity
+                  key={p}
+                  style={[styles.sheetItem, activo && styles.sheetItemActive]}
+                  onPress={() => { setPeriodoFiltro(p); setShowPeriodSheet(false); }}
+                >
+                  <Ionicons name={activo ? 'radio-button-on' : 'radio-button-off'} size={20} color={activo ? '#2563eb' : '#94a3b8'} />
+                  <Text style={[styles.sheetItemText, activo && { color: '#1e2d4a', fontWeight: '800' }]}>{p}</Text>
+                  <Text style={styles.sheetItemCount}>{n}</Text>
+                </TouchableOpacity>
+              );
+            })}
+          </View>
+        </View>
+      </Modal>
 
-      {/* FAB Opciones */}
-      {[
-        { label: 'Subir archivo', icon: 'cloud-upload-outline', action: handleSubirDirecto },
-        { label: 'Escanear', icon: 'camera-outline', action: () => { setShowFabMenu(false); router.push('/escaner'); } },
-      ].map((opt, i) => {
-        const translateY = fabAnim.interpolate({
-          inputRange: [0, 1],
-          outputRange: [0, -(65 * (i + 1))],
-        });
-        const scale = fabAnim.interpolate({ inputRange: [0, 1], outputRange: [0.5, 1] });
-        const opacity = fabAnim.interpolate({ inputRange: [0, 0.5, 1], outputRange: [0, 0, 1] });
-
-        return (
-          <Animated.View key={opt.label} style={[styles.fabOptionAnimated, { transform: [{ translateY }, { scale }], opacity }]} pointerEvents={showFabMenu ? 'auto' : 'none'}>
-            <TouchableOpacity style={styles.fabOptionRow} onPress={opt.action}>
-              <View style={styles.fabOptionLabel}><Text style={styles.fabOptionText}>{opt.label}</Text></View>
-              <View style={styles.fabOptionIconBg}>
-                <Ionicons name={opt.icon as any} size={20} color="#0f172a" />
-              </View>
-            </TouchableOpacity>
-          </Animated.View>
-        );
-      })}
-
-      <TouchableOpacity style={styles.fab} activeOpacity={0.9} onPress={() => setShowFabMenu(!showFabMenu)}>
-        <Animated.View style={{ transform: [{ rotate: rotateInterpolate }] }}>
-          <Ionicons name="add" size={32} color="#fff" />
-        </Animated.View>
-      </TouchableOpacity>
-
-
-
-      {/* Preview Modal */}
+      {/* Detalle de respaldo (cuando el archivo no se puede abrir) */}
       <Modal visible={modalVisible} transparent animationType="slide" onRequestClose={() => setModalVisible(false)}>
         <View style={styles.sheetOverlay}>
-          <TouchableOpacity style={styles.sheetBackdrop} onPress={() => setModalVisible(false)} />
-          <View style={styles.previewSheet}>
+          <TouchableOpacity style={styles.sheetBackdrop} activeOpacity={1} onPress={() => setModalVisible(false)} />
+          <View style={styles.sheet}>
+            <View style={styles.sheetHandle} />
             {archivoSeleccionado && (
               <>
-                <View style={styles.previewHeader}>
-                  <TouchableOpacity onPress={() => setModalVisible(false)} style={styles.previewHeaderBtn}>
-                    <Ionicons name="close" size={24} color="#64748b" />
-                  </TouchableOpacity>
-                  <Text style={styles.previewHeaderTitle} numberOfLines={1}>
-                    {archivoSeleccionado.fileName}
-                  </Text>
-                  <TouchableOpacity 
-                    onPress={() => Toast.show({ type: 'info', text1: 'Simulando compartir...' })} 
-                    style={styles.previewHeaderBtn}
+                <View style={[styles.previewIcon, { backgroundColor: getFileIconData(archivoSeleccionado.fileName).bg }]}>
+                  <Ionicons
+                    name={getFileIconData(archivoSeleccionado.fileName).icon}
+                    size={44}
+                    color={getFileIconData(archivoSeleccionado.fileName).color}
+                  />
+                </View>
+                <Text style={styles.previewName}>{archivoSeleccionado.fileName}</Text>
+                <Text style={styles.previewMeta}>
+                  {archivoSeleccionado.documentType} · {formatearFecha(archivoSeleccionado.date)}
+                </Text>
+                <Text style={styles.previewNote}>No se pudo abrir el archivo en este dispositivo.</Text>
+                {archivoSeleccionado.status === 'Observado' && (
+                  <TouchableOpacity
+                    style={[styles.fixBtn, { alignSelf: 'stretch', marginTop: 16 }]}
+                    onPress={() => { setModalVisible(false); handleCorregir(archivoSeleccionado); }}
                   >
-                    <Ionicons name="share-outline" size={24} color="#2563eb" />
+                    <Ionicons name="cloud-upload" size={17} color="#fff" />
+                    <Text style={styles.fixBtnText}>Subir versión corregida</Text>
                   </TouchableOpacity>
-                </View>
-
-                <View style={styles.previewContent}>
-                  <View style={[styles.previewIconBox, { backgroundColor: getFileIconData(archivoSeleccionado.fileName).bg }]}>
-                    <Ionicons 
-                      name={getFileIconData(archivoSeleccionado.fileName).icon as any} 
-                      size={60} 
-                      color={getFileIconData(archivoSeleccionado.fileName).color} 
-                    />
-                  </View>
-
-                  <Text style={styles.previewFileName}>{archivoSeleccionado.fileName}</Text>
-                  <Text style={styles.previewFileMeta}>
-                    {archivoSeleccionado.documentType} • {archivoSeleccionado.tamaño || 'Tamaño no disp.'} • {new Date(archivoSeleccionado.date).toLocaleDateString('es-EC', { day: '2-digit', month: 'short', year: 'numeric' })}
-                  </Text>
-
-                  <View style={{ flexDirection: 'row', gap: 8, marginTop: 12, justifyContent: 'center', flexWrap: 'wrap' }}>
-                    <View style={[styles.previewStatusBadge, { backgroundColor: getStatusData(archivoSeleccionado.status).color + '15' }]}>
-                      <Ionicons name={getStatusData(archivoSeleccionado.status).icon as any} size={16} color={getStatusData(archivoSeleccionado.status).color} />
-                      <Text style={[styles.previewStatusText, { color: getStatusData(archivoSeleccionado.status).color }]}>
-                        {getStatusData(archivoSeleccionado.status).text}
-                      </Text>
-                    </View>
-
-                    {(archivoSeleccionado.scanned || archivoSeleccionado.origen === 'escaneado') && (
-                      <View style={[styles.previewStatusBadge, { backgroundColor: '#f3f4f6' }]}>
-                        <Text style={[styles.previewStatusText, { color: '#475569' }]}>📷 Escaneado</Text>
-                      </View>
-                    )}
-                    {(archivoSeleccionado.iaGenerated || archivoSeleccionado.origen === 'ia') && (
-                      <View style={[styles.previewStatusBadge, { backgroundColor: '#f5f3ff' }]}>
-                        <Text style={[styles.previewStatusText, { color: '#7c3aed' }]}>✨ Generado con IA</Text>
-                      </View>
-                    )}
-                  </View>
-
-                  {archivoSeleccionado.status === 'Observado' && archivoSeleccionado.comment && (
-                    <View style={styles.obsBoxFull}>
-                      <Text style={styles.obsTitleFull}>Motivo de la observación:</Text>
-                      <Text style={styles.obsTextFull}>{archivoSeleccionado.comment}</Text>
-                    </View>
-                  )}
-                </View>
-
-                <View style={styles.previewFooter}>
-                  {archivoSeleccionado.status === 'Observado' && (
-                    <TouchableOpacity 
-                      style={[styles.primaryBtn, { backgroundColor: '#dc2626', marginBottom: 12 }]} 
-                      onPress={() => {
-                        setModalVisible(false);
-                        handleCorregir(archivoSeleccionado.id);
-                      }}
-                    >
-                      <Ionicons name="refresh" size={20} color="#fff" style={{marginRight: 8}}/>
-                      <Text style={styles.primaryBtnText}>Subir versión corregida</Text>
-                    </TouchableOpacity>
-                  )}
-
-                  <TouchableOpacity style={[styles.primaryBtn, { backgroundColor: '#2563eb', flexDirection: 'row', justifyContent: 'center' }]} onPress={() => Toast.show({ type: 'info', text1: 'Simulando compartir...' })}>
-                    <Ionicons name="share-outline" size={20} color="#fff" style={{marginRight: 8}}/>
-                    <Text style={styles.primaryBtnText}>Compartir archivo</Text>
-                  </TouchableOpacity>
-                </View>
+                )}
+                <TouchableOpacity style={styles.sheetClose} onPress={() => setModalVisible(false)}>
+                  <Text style={styles.sheetCloseText}>Cerrar</Text>
+                </TouchableOpacity>
               </>
             )}
           </View>
@@ -534,444 +590,227 @@ export default function ArchivosScreen() {
   );
 }
 
+const NAVY = '#1e2d4a';
+
 const styles = StyleSheet.create({
-  container: {
-    flex: 1,
-    backgroundColor: '#f4f6f9',
-  },
-  summaryBar: {
-    backgroundColor: '#ffffff',
-    paddingVertical: 12,
+  container: { flex: 1, backgroundColor: '#f1f4f9' },
+  scroll: { paddingBottom: 32 },
+
+  // Cabecera
+  hero: {
+    backgroundColor: NAVY,
     paddingHorizontal: 20,
-    borderBottomWidth: 1,
-    borderBottomColor: '#e2e8f0',
+    paddingTop: 20,
+    paddingBottom: 52,
+    borderBottomLeftRadius: 28,
+    borderBottomRightRadius: 28,
+  },
+  heroBleed: { position: 'absolute', left: 0, right: 0, top: -1000, height: 1000, backgroundColor: NAVY },
+  heroTop: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start' },
+  heroLabel: { color: '#93c5fd', fontSize: 13, fontWeight: '700' },
+  heroCountRow: { flexDirection: 'row', alignItems: 'baseline', gap: 8, marginTop: 2 },
+  heroCount: { color: '#ffffff', fontSize: 40, fontWeight: '800', lineHeight: 46 },
+  heroCountLabel: { color: '#dbeafe', fontSize: 17, fontWeight: '600' },
+  heroSummary: { color: '#cbd5e1', fontSize: 13, marginTop: 2 },
+  heroIcon: {
+    width: 52,
+    height: 52,
+    borderRadius: 16,
+    backgroundColor: 'rgba(147,197,253,0.15)',
     alignItems: 'center',
-    zIndex: 10,
+    justifyContent: 'center',
   },
-  summaryText: {
-    fontSize: 14,
-    fontWeight: '600',
-    color: '#475569',
+  heroActions: { flexDirection: 'row', gap: 12, marginTop: 18 },
+  heroBtn: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    height: 50,
+    borderRadius: 14,
   },
-  filtersSection: {
-    paddingTop: 16,
-    paddingBottom: 8,
-    paddingHorizontal: 16,
+  heroBtnPrimary: { backgroundColor: '#ffffff' },
+  heroBtnPrimaryText: { color: NAVY, fontSize: 15, fontWeight: '800' },
+  heroBtnSecondary: { backgroundColor: '#2563eb' },
+  heroBtnSecondaryText: { color: '#ffffff', fontSize: 15, fontWeight: '800' },
+
+  // Búsqueda
+  searchCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    backgroundColor: '#ffffff',
+    marginHorizontal: 16,
+    marginTop: -30,
+    padding: 8,
+    borderRadius: 18,
+    shadowColor: '#0f172a',
+    shadowOffset: { width: 0, height: 8 },
+    shadowOpacity: 0.08,
+    shadowRadius: 16,
+    elevation: 6,
   },
   searchBox: {
+    flex: 1,
     flexDirection: 'row',
     alignItems: 'center',
+    gap: 8,
     backgroundColor: '#f1f5f9',
     borderRadius: 12,
-    paddingHorizontal: 14,
-    height: 48,
-    marginBottom: 16,
+    paddingHorizontal: 12,
+    height: 46,
   },
-  searchInput: {
-    flex: 1,
-    marginLeft: 10,
-    fontSize: 15,
-    color: '#0f172a',
-    fontWeight: '500',
-  },
-  filtersGrid: {
+  searchInput: { flex: 1, fontSize: 15, color: '#0f172a', fontWeight: '500' },
+  periodBtn: {
     flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 10,
-  },
-  filterPill: {
-    paddingHorizontal: 16,
-    paddingVertical: 10,
+    alignItems: 'center',
+    gap: 6,
+    height: 46,
+    paddingHorizontal: 12,
     borderRadius: 12,
+    backgroundColor: '#e8eef8',
+    maxWidth: 150,
+  },
+  periodBtnActive: { backgroundColor: NAVY },
+  periodBtnText: { fontSize: 13, fontWeight: '800', color: NAVY, flexShrink: 1 },
+
+  // Filtros
+  chipsRow: { gap: 8, paddingHorizontal: 16, paddingTop: 16, paddingBottom: 4 },
+  chip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingLeft: 12,
+    paddingRight: 6,
+    height: 40,
+    borderRadius: 20,
     backgroundColor: '#ffffff',
     borderWidth: 1,
     borderColor: '#e2e8f0',
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.02,
-    shadowRadius: 4,
-    elevation: 1,
   },
-  filterPillActive: {
-    backgroundColor: '#2563eb',
-    borderColor: '#2563eb',
-  },
-  filterPillText: {
-    fontSize: 13,
-    fontWeight: '700',
-    color: '#64748b',
-  },
-  filterPillTextActive: {
-    color: '#ffffff',
-  },
-  list: {
-    padding: 16,
-    paddingBottom: 100,
-  },
-  docCard: {
-    backgroundColor: '#fff',
-    borderRadius: 14,
-    borderLeftWidth: 4,
-    marginBottom: 10,
-    paddingVertical: 12,
-    paddingHorizontal: 14,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 1 },
-    shadowOpacity: 0.04,
-    shadowRadius: 3,
-    elevation: 1,
-  },
-  docRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-  },
-  typeIconBox: {
-    width: 42,
-    height: 42,
-    borderRadius: 10,
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginRight: 12,
-  },
-  typeIconLabel: {
-    fontSize: 9,
-    fontWeight: '800',
-    marginBottom: 1,
-  },
-  docInfo: {
-    flex: 1,
-    marginRight: 10,
-  },
-  docNameRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-  },
-  docName: {
-    fontSize: 14,
-    fontWeight: '700',
-    color: '#0f172a',
-    flexShrink: 1,
-  },
-  originEmoji: {
-    fontSize: 12,
-  },
-  docMeta: {
-    fontSize: 11,
-    color: '#94a3b8',
-    marginTop: 2,
-  },
-  docRightSection: {
-    alignItems: 'flex-end',
-    gap: 4,
-  },
-  statusPill: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingHorizontal: 8,
-    paddingVertical: 3,
+  chipText: { fontSize: 14, fontWeight: '700', color: '#334155' },
+  chipCount: {
+    minWidth: 24,
+    height: 24,
     borderRadius: 12,
-    gap: 3,
-  },
-  statusPillText: {
-    fontSize: 11,
-    fontWeight: '700',
-  },
-  syncRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-  },
-  obsBox: {
-    marginTop: 8,
-    backgroundColor: '#fef2f2',
-    paddingVertical: 6,
-    paddingHorizontal: 10,
-    borderRadius: 8,
-    borderWidth: 1,
-    borderColor: '#fecaca',
-  },
-  obsText: {
-    fontSize: 12,
-    color: '#b91c1c',
-    fontStyle: 'italic',
-  },
-  contextMenu: {
-    backgroundColor: '#fff',
-    borderRadius: 12,
-    marginBottom: 10,
-    marginTop: -6,
-    marginHorizontal: 4,
-    paddingVertical: 4,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.12,
-    shadowRadius: 12,
-    elevation: 6,
-    borderWidth: 1,
-    borderColor: '#f1f5f9',
-  },
-  contextMenuItem: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-    paddingVertical: 12,
-    paddingHorizontal: 16,
-  },
-  contextMenuText: {
-    fontSize: 14,
-    fontWeight: '600',
-    color: '#475569',
-  },
-  emptyState: {
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginTop: 60,
-    paddingHorizontal: 20,
-  },
-  emptyIconBox: {
-    width: 100,
-    height: 100,
-    borderRadius: 50,
+    paddingHorizontal: 6,
     backgroundColor: '#f1f5f9',
     alignItems: 'center',
     justifyContent: 'center',
-    marginBottom: 20,
   },
-  emptyTitle: {
-    fontSize: 20,
-    fontWeight: '800',
-    color: '#0f172a',
-    marginBottom: 8,
+  chipCountText: { fontSize: 12, fontWeight: '800', color: '#475569' },
+  filterInfo: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    paddingHorizontal: 20,
+    paddingTop: 10,
   },
-  emptySubtitle: {
-    fontSize: 15,
-    color: '#64748b',
-    textAlign: 'center',
-    marginBottom: 28,
-    lineHeight: 22,
+  filterInfoText: { fontSize: 13, color: '#64748b', fontWeight: '600' },
+  filterInfoLink: { fontSize: 13, color: '#2563eb', fontWeight: '800' },
+
+  // Lista
+  list: { paddingHorizontal: 16, paddingTop: 14 },
+  sectionHeader: { flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 10, marginLeft: 2 },
+  sectionDot: { width: 8, height: 8, borderRadius: 4, backgroundColor: '#94a3b8' },
+  sectionTitle: { fontSize: 13, fontWeight: '800', color: '#475569', textTransform: 'uppercase', letterSpacing: 0.6 },
+
+  card: {
+    backgroundColor: '#ffffff',
+    borderRadius: 18,
+    marginBottom: 12,
+    shadowColor: '#0f172a',
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.05,
+    shadowRadius: 10,
+    elevation: 2,
+    overflow: 'hidden',
   },
+  cardObservado: { borderWidth: 1.5, borderColor: '#fca5a5' },
+  cardMain: { flexDirection: 'row', alignItems: 'flex-start', padding: 14, gap: 10 },
+  cardTouch: { flex: 1, flexDirection: 'row', alignItems: 'flex-start', gap: 12 },
+  typeTile: { width: 50, height: 56, borderRadius: 14, alignItems: 'center', justifyContent: 'center', gap: 2 },
+  typeTileText: { fontSize: 10, fontWeight: '900', letterSpacing: 0.5 },
+  cardInfo: { flex: 1 },
+  cardName: { fontSize: 15, fontWeight: '800', color: '#0f172a', lineHeight: 20 },
+  tagsRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 8 },
+  statusTag: { flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 8, paddingVertical: 4, borderRadius: 8 },
+  statusTagText: { fontSize: 12, fontWeight: '800' },
+  tag: { flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 8, paddingVertical: 4, borderRadius: 8, backgroundColor: '#f1f5f9' },
+  tagText: { fontSize: 12, fontWeight: '700', color: '#475569' },
+  cardDate: { fontSize: 12, color: '#94a3b8', marginTop: 8 },
+  moreBtn: { width: 34, height: 34, borderRadius: 17, alignItems: 'center', justifyContent: 'center', backgroundColor: '#f8fafc' },
+
+  fixArea: { backgroundColor: '#fff5f5', paddingHorizontal: 14, paddingTop: 12, paddingBottom: 14, borderTopWidth: 1, borderTopColor: '#fee2e2' },
+  fixReason: { flexDirection: 'row', gap: 8 },
+  fixReasonText: { flex: 1, fontSize: 14, color: '#7f1d1d', lineHeight: 20 },
+  fixActions: { flexDirection: 'row', alignItems: 'center', gap: 12, marginTop: 12 },
+  fixBtn: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    height: 46,
+    borderRadius: 12,
+    backgroundColor: '#dc2626',
+  },
+  fixBtnText: { color: '#ffffff', fontSize: 15, fontWeight: '800' },
+  detailBtn: { height: 46, paddingHorizontal: 14, justifyContent: 'center' },
+  detailBtnText: { color: '#b91c1c', fontSize: 14, fontWeight: '800' },
+
+  menuRow: { flexDirection: 'row', borderTopWidth: 1, borderTopColor: '#f1f5f9' },
+  menuBtn: { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, paddingVertical: 12 },
+  menuBtnText: { fontSize: 13, fontWeight: '700', color: '#475569' },
+
+  // Vacío
+  emptyState: { alignItems: 'center', marginTop: 32, paddingHorizontal: 24 },
+  emptyIconBox: {
+    width: 88,
+    height: 88,
+    borderRadius: 44,
+    backgroundColor: '#e2e8f0',
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: 16,
+  },
+  emptyTitle: { fontSize: 18, fontWeight: '800', color: '#0f172a', marginBottom: 6 },
+  emptySubtitle: { fontSize: 14, color: '#64748b', textAlign: 'center', marginBottom: 20, lineHeight: 20 },
   emptyBtn: {
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'center',
-    backgroundColor: '#2563eb',
-    paddingHorizontal: 24,
-    paddingVertical: 14,
-    borderRadius: 12,
     gap: 8,
-    shadowColor: '#2563eb',
-    shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.3,
-    shadowRadius: 8,
-    elevation: 5,
-  },
-  emptyBtnText: {
-    fontSize: 16,
-    fontWeight: 'bold',
-    color: '#ffffff',
-  },
-  fab: {
-    position: 'absolute',
-    bottom: 24,
-    right: 24,
-    width: 56,
-    height: 56,
-    borderRadius: 28,
     backgroundColor: '#2563eb',
-    alignItems: 'center',
-    justifyContent: 'center',
-    shadowColor: '#2563eb',
-    shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.3,
-    shadowRadius: 8,
-    elevation: 5,
-    zIndex: 20,
+    paddingHorizontal: 22,
+    height: 48,
+    borderRadius: 14,
   },
-  fabOverlay: {
-    ...StyleSheet.absoluteFillObject,
-    backgroundColor: 'rgba(255,255,255,0.8)',
-    zIndex: 10,
-  },
-  fabOptionAnimated: {
-    position: 'absolute',
-    bottom: 24,
-    right: 24,
-    zIndex: 15,
-  },
-  fabOptionRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-  },
-  fabOptionLabel: {
-    backgroundColor: '#fff',
-    paddingHorizontal: 14,
-    paddingVertical: 8,
-    borderRadius: 8,
-    marginRight: 12,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.1,
-    shadowRadius: 4,
-    elevation: 2,
-  },
-  fabOptionText: {
-    fontWeight: '700',
-    fontSize: 14,
-    color: '#1f2937',
-  },
-  fabOptionIconBg: {
-    width: 44,
-    height: 44,
-    borderRadius: 22,
-    backgroundColor: '#fff',
-    alignItems: 'center',
-    justifyContent: 'center',
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.1,
-    shadowRadius: 4,
-    elevation: 2,
-    marginRight: 6,
-  },
-  sheetOverlay: {
-    flex: 1,
-    justifyContent: 'flex-end',
-  },
-  sheetBackdrop: {
-    ...StyleSheet.absoluteFillObject,
-    backgroundColor: 'rgba(0,0,0,0.5)',
-  },
-  bottomSheet: {
-    backgroundColor: '#fff',
-    borderTopLeftRadius: 20,
-    borderTopRightRadius: 20,
-    padding: 24,
-    paddingBottom: 40,
-  },
-  iaModalTitle: {
-    fontSize: 20,
-    fontWeight: 'bold',
-    color: '#0f172a',
-    marginBottom: 16,
-  },
-  iaInput: {
-    backgroundColor: '#f8fafc',
-    borderWidth: 1,
-    borderColor: '#e2e8f0',
-    borderRadius: 12,
-    padding: 16,
-    minHeight: 120,
-    textAlignVertical: 'top',
-    fontSize: 15,
-    marginBottom: 20,
-  },
-  primaryBtn: {
-    backgroundColor: '#7c3aed',
-    padding: 16,
-    borderRadius: 12,
-    alignItems: 'center',
-  },
-  primaryBtnText: {
-    color: '#fff',
-    fontWeight: 'bold',
-    fontSize: 16,
-  },
-  cancelBtn: {
-    marginTop: 12,
-    alignItems: 'center',
-    padding: 12,
-  },
-  cancelBtnText: {
-    color: '#64748b',
-    fontWeight: '600',
-    fontSize: 15,
-  },
-  previewSheet: {
-    backgroundColor: '#fff',
+  emptyBtnText: { fontSize: 15, fontWeight: '800', color: '#ffffff' },
+
+  // Hojas inferiores
+  sheetOverlay: { flex: 1, justifyContent: 'flex-end' },
+  sheetBackdrop: { ...StyleSheet.absoluteFill, backgroundColor: 'rgba(15,23,42,0.45)' },
+  sheet: {
+    backgroundColor: '#ffffff',
     borderTopLeftRadius: 24,
     borderTopRightRadius: 24,
-    paddingTop: 16,
-    paddingBottom: 40,
-    minHeight: '60%',
+    paddingHorizontal: 20,
+    paddingTop: 10,
+    paddingBottom: 32,
+    alignItems: 'stretch',
   },
-  previewHeader: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingHorizontal: 16,
-    paddingBottom: 16,
-    borderBottomWidth: 1,
-    borderBottomColor: '#f1f5f9',
-  },
-  previewHeaderBtn: {
-    padding: 8,
-  },
-  previewHeaderTitle: {
-    flex: 1,
-    textAlign: 'center',
-    fontSize: 16,
-    fontWeight: '600',
-    color: '#1e293b',
-    paddingHorizontal: 16,
-  },
-  previewContent: {
-    padding: 24,
-    alignItems: 'center',
-  },
-  previewIconBox: {
-    width: 120,
-    height: 120,
-    borderRadius: 24,
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginBottom: 20,
-  },
-  previewFileName: {
-    fontSize: 20,
-    fontWeight: 'bold',
-    color: '#0f172a',
-    textAlign: 'center',
-    marginBottom: 8,
-  },
-  previewFileMeta: {
-    fontSize: 14,
-    color: '#64748b',
-    textAlign: 'center',
-  },
-  previewStatusBadge: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingHorizontal: 12,
-    paddingVertical: 6,
-    borderRadius: 20,
-  },
-  previewStatusText: {
-    fontSize: 13,
-    fontWeight: '600',
-    marginLeft: 6,
-  },
-  obsBoxFull: {
-    width: '100%',
-    backgroundColor: '#fef2f2',
-    borderWidth: 1,
-    borderColor: '#fecaca',
-    borderRadius: 12,
-    padding: 16,
-    marginTop: 24,
-  },
-  obsTitleFull: {
-    fontSize: 13,
-    fontWeight: 'bold',
-    color: '#dc2626',
-    marginBottom: 4,
-  },
-  obsTextFull: {
-    fontSize: 14,
-    color: '#991b1b',
-    lineHeight: 20,
-  },
-  previewFooter: {
-    paddingHorizontal: 24,
-    marginTop: 'auto',
-  },
+  sheetHandle: { alignSelf: 'center', width: 44, height: 5, borderRadius: 3, backgroundColor: '#cbd5e1', marginBottom: 14 },
+  sheetTitle: { fontSize: 18, fontWeight: '800', color: '#0f172a', marginBottom: 10 },
+  sheetItem: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 14, paddingHorizontal: 12, borderRadius: 12 },
+  sheetItemActive: { backgroundColor: '#eff6ff' },
+  sheetItemText: { flex: 1, fontSize: 16, color: '#334155', fontWeight: '600' },
+  sheetItemCount: { fontSize: 14, color: '#64748b', fontWeight: '700' },
+  sheetClose: { alignSelf: 'center', marginTop: 12, padding: 12 },
+  sheetCloseText: { color: '#64748b', fontSize: 15, fontWeight: '700' },
+
+  previewIcon: { alignSelf: 'center', width: 88, height: 88, borderRadius: 22, alignItems: 'center', justifyContent: 'center', marginBottom: 14 },
+  previewName: { fontSize: 18, fontWeight: '800', color: '#0f172a', textAlign: 'center' },
+  previewMeta: { fontSize: 14, color: '#64748b', textAlign: 'center', marginTop: 4 },
+  previewNote: { fontSize: 13, color: '#94a3b8', textAlign: 'center', marginTop: 10 },
 });

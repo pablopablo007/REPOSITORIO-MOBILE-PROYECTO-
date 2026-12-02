@@ -87,7 +87,7 @@ export const getSummary = async (req: AuthRequest, res: Response): Promise<void>
         unreadNotifications,
       },
     });
-  } catch (error) {
+  } catch {
     res.status(500).json({ success: false, message: 'Error al obtener resumen del dashboard' });
   }
 };

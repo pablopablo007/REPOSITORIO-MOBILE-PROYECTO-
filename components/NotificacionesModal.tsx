@@ -1,4 +1,4 @@
-import React, { useRef, useEffect } from 'react';
+import React, { useEffect, useState } from 'react';
 import { View, Text, TouchableOpacity, StyleSheet, Modal, FlatList, Dimensions, Animated, Easing } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { useData } from '../contexts/DataContext';
@@ -10,15 +10,15 @@ interface Props {
   onClose: () => void;
 }
 
-const { width, height } = Dimensions.get('window');
+const { height } = Dimensions.get('window');
 
 export function NotificacionesModal({ visible, onClose }: Props) {
   const { notifications, markNotificationRead } = useData();
   const router = useRouter();
 
   // Animación del Bottom Sheet
-  const slideAnim = useRef(new Animated.Value(height)).current;
-  const fadeAnim = useRef(new Animated.Value(0)).current;
+  const slideAnim = useState(() => new Animated.Value(height))[0];
+  const fadeAnim = useState(() => new Animated.Value(0))[0];
 
   useEffect(() => {
     if (visible) {
@@ -50,7 +50,7 @@ export function NotificacionesModal({ visible, onClose }: Props) {
         })
       ]).start();
     }
-  }, [visible]);
+  }, [visible, slideAnim, fadeAnim]);
 
   const handlePress = (item: any) => {
     markNotificationRead(item.id);

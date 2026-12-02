@@ -1,8 +1,11 @@
 import React, { createContext, useContext, useEffect, useState, useCallback } from 'react';
 import { useAuth } from './AuthContext';
 import { BadgeStatus } from '../components/Badge';
-import api from '../services/api';
-import { SERVER_BASE_URL } from '../services/api';
+import api, { SERVER_BASE_URL } from '../services/api';
+import { ArchivoMuyGrandeError, BYTES_POR_MB, mensajeDeError, obtenerTamanoLocal } from '../utils/archivos';
+
+// Límite usado si el servidor no responde /api/config (coincide con su valor base).
+const LIMITE_MB_POR_DEFECTO = 20;
 
 export type DocumentType =
   | 'Académico'
@@ -28,7 +31,16 @@ export interface Evidence {
   description?: string;
   iaGenerated?: boolean;
   scanned?: boolean;
+  indicatorCode?: string | null; // código CACES, p. ej. "3.1.2"
+  indicatorName?: string | null;
   [key: string]: any;
+}
+
+/** Archivo elegido por el docente para reemplazar una evidencia observada. */
+export interface ArchivoElegido {
+  uri: string;
+  name: string;
+  size?: number;
 }
 
 export interface EvidenceDraft {
@@ -42,7 +54,9 @@ export interface EvidenceDraft {
   iaGenerated?: boolean;
   scanned?: boolean;
   fileUri?: string; // For FormData
+  fileSize?: number; // bytes, si quien llama ya lo conoce (p. ej. DocumentPicker)
   taskId?: string; // Link to task if applicable
+  indicatorCode?: string | null; // código CACES
   [key: string]: any;
 }
 
@@ -75,7 +89,9 @@ interface DataContextData {
   tasks: Task[];
   isLoading: boolean;
   unreadCount: number;
+  maxFileSizeMB: number;
   uploadEvidence: (evidence: EvidenceDraft) => Promise<string>;
+  corregirEvidencia: (anterior: Evidence, archivo: ArchivoElegido) => Promise<string>;
   reviewEvidence: (id: string, status: BadgeStatus, comment?: string) => Promise<void>;
   deleteEvidence: (id: string) => Promise<void>;
   markNotificationRead: (id: string) => Promise<void>;
@@ -99,29 +115,36 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
   const [tasks, setTasks] = useState<Task[]>([]);
   const [isLoading, setIsLoading] = useState(false);
   const [unreadCount, setUnreadCount] = useState(0);
+  const [maxFileSizeMB, setMaxFileSizeMB] = useState(LIMITE_MB_POR_DEFECTO);
   const { user } = useAuth();
 
   useEffect(() => {
     if (user?.id) {
       loadData();
     } else {
+      // eslint-disable-next-line react-hooks/set-state-in-effect
       setEvidences([]);
       setNotifications([]);
       setTasks([]);
       setUnreadCount(0);
     }
-  }, [user?.id]); 
+  }, [user?.id]);
 
-  const loadData = async () => {
+  async function loadData() {
     try {
       setIsLoading(true);
       
-      const [evidencesRes, tasksRes, notifsRes, unreadRes] = await Promise.all([
+      const [evidencesRes, tasksRes, notifsRes, unreadRes, configRes] = await Promise.all([
         api.get('/evidences').catch(() => ({ success: false, data: { evidences: [] } })),
         api.get('/tasks').catch(() => ({ success: false, data: { tasks: [] } })),
         api.get('/notifications').catch(() => ({ success: false, data: { notifications: [] } })),
-        api.get('/notifications/unread-count').catch(() => ({ success: false, data: { count: 0 } }))
+        api.get('/notifications/unread-count').catch(() => ({ success: false, data: { count: 0 } })),
+        api.get('/config').catch(() => ({ success: false, data: {} })),
       ]);
+
+      if (configRes.success && typeof configRes.data?.maxFileSizeMB === 'number') {
+        setMaxFileSizeMB(configRes.data.maxFileSizeMB);
+      }
 
       if (evidencesRes.success) {
         const mapped = evidencesRes.data.evidences.map((e: Evidence) => ({
@@ -142,17 +165,28 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
   };
 
   const uploadEvidence = async (evidenceData: EvidenceDraft): Promise<string> => {
+    // Comprobar el peso antes de enviar, contra el límite activo del servidor.
+    if (evidenceData.fileUri) {
+      const tamano = typeof evidenceData.fileSize === 'number'
+        ? evidenceData.fileSize
+        : await obtenerTamanoLocal(evidenceData.fileUri);
+      if (tamano !== null && tamano > maxFileSizeMB * BYTES_POR_MB) {
+        throw new ArchivoMuyGrandeError(tamano, maxFileSizeMB);
+      }
+    }
+
     try {
       const formData = new FormData();
-      
+
       formData.append('documentType', evidenceData.documentType);
       formData.append('periodo', evidenceData.periodo);
       formData.append('fileName', evidenceData.fileName);
-      
+
       if (evidenceData.description) formData.append('description', evidenceData.description);
       if (evidenceData.iaGenerated) formData.append('iaGenerated', String(evidenceData.iaGenerated));
       if (evidenceData.scanned) formData.append('scanned', String(evidenceData.scanned));
       if (evidenceData.taskId) formData.append('taskId', evidenceData.taskId);
+      if (evidenceData.indicatorCode) formData.append('indicatorCode', evidenceData.indicatorCode);
 
       if (evidenceData.fileUri) {
          const filename = evidenceData.fileUri.split('/').pop() || evidenceData.fileName;
@@ -176,15 +210,41 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
           fileUrl: buildFullFileUrl(res.data.evidence.fileUrl),
         };
         console.log('[uploadEvidence] Backend returned evidence:', uploaded.id, 'fileUrl:', uploaded.fileUrl);
-        setEvidences([uploaded, ...evidences]);
+        setEvidences(prev => [uploaded, ...prev]);
         return uploaded.id;
       }
-      console.log('[uploadEvidence] Failed, returning empty string');
-      return '';
+      throw new Error(res.message || 'El servidor no confirmó la entrega.');
     } catch (error) {
        console.error("Error al subir evidencia:", error);
-       throw error;
+       // El cliente HTTP rechaza con el cuerpo de la respuesta: convertirlo en un Error con su mensaje.
+       throw error instanceof Error ? error : new Error(mensajeDeError(error, 'No se pudo subir el archivo.'));
     }
+  };
+
+  /**
+   * Reemplaza una evidencia observada por un archivo nuevo, conservando tipo, período,
+   * indicador y actividad. Sube primero y solo después borra la anterior,
+   * para no perder nada si la subida falla.
+   */
+  const corregirEvidencia = async (anterior: Evidence, archivo: ArchivoElegido): Promise<string> => {
+    const tareaVinculada = tasks.find(t => t.completedEvidenceId === anterior.id);
+    const nuevaId = await uploadEvidence({
+      docenteId: anterior.docenteId,
+      docenteName: anterior.docenteName,
+      documentType: anterior.documentType,
+      periodo: anterior.periodo,
+      fileName: archivo.name,
+      fileUri: archivo.uri,
+      fileSize: archivo.size,
+      description: anterior.description,
+      indicatorCode: anterior.indicatorCode ?? undefined,
+      taskId: tareaVinculada?.id,
+    });
+    if (tareaVinculada) {
+      setTasks(current => current.map(t => (t.id === tareaVinculada.id ? { ...t, completedEvidenceId: nuevaId } : t)));
+    }
+    await deleteEvidence(anterior.id);
+    return nuevaId;
   };
 
   const completeTask = useCallback(async (taskId: string, evidenceId: string) => {
@@ -206,7 +266,7 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
     try {
       const res = await api.put(`/evidences/${id}/review`, { status, comment });
       if (res.success) {
-         setEvidences(evidences.map(e => e.id === id ? res.data.evidence : e));
+         setEvidences(prev => prev.map(e => e.id === id ? res.data.evidence : e));
          loadData();
       }
     } catch (error) {
@@ -218,7 +278,7 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
     try {
       const res = await api.delete(`/evidences/${id}`);
       if (res.success) {
-         setEvidences(evidences.filter(e => e.id !== id));
+         setEvidences(prev => prev.filter(e => e.id !== id));
       }
     } catch (error) {
        console.error("Error eliminando evidencia:", error);
@@ -229,7 +289,7 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
     try {
       const res = await api.put(`/notifications/${id}/read`);
       if (res.success) {
-         setNotifications(notifications.map(n => n.id === id ? { ...n, read: true } : n));
+         setNotifications(prev => prev.map(n => n.id === id ? { ...n, read: true } : n));
          setUnreadCount(prev => Math.max(0, prev - 1));
       }
     } catch (error) {
@@ -246,7 +306,9 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
       tasks,
       isLoading,
       unreadCount,
+      maxFileSizeMB,
       uploadEvidence,
+      corregirEvidencia,
       reviewEvidence,
       deleteEvidence,
       markNotificationRead,

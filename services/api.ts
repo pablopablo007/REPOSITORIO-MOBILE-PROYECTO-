@@ -1,4 +1,4 @@
-import axios from 'axios';
+import { create } from 'axios';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import Constants from 'expo-constants';
 
@@ -36,7 +36,7 @@ const getServerBaseUrl = (): string => {
 export const SERVER_BASE_URL = getServerBaseUrl();
 const API_URL = `${SERVER_BASE_URL}/api`;
 
-const api = axios.create({
+const api = create({
   baseURL: API_URL,
   timeout: 10000,
 });

@@ -5,11 +5,9 @@ import { useRouter } from 'expo-router';
 import { useData } from '../../contexts/DataContext';
 import { useAuth } from '../../contexts/AuthContext';
 import { SERVER_BASE_URL } from '../../services/api';
+import { describirVencimiento, diasHastaVencimiento } from '../../utils/vencimiento';
 
-const getDaysRemaining = (deadline: string) => {
-  const diff = new Date(deadline).getTime() - Date.now();
-  return Math.ceil(diff / (1000 * 60 * 60 * 24));
-};
+type FiltroArchivos = 'Pendiente' | 'Validado' | 'Observado';
 
 const getDaysAgo = (dateString: string) => {
   const diff = Date.now() - new Date(dateString).getTime();
@@ -53,12 +51,33 @@ export default function DocenteDashboard() {
   const totalTasksCount = myTasks.length;
   const progressPercent = totalTasksCount === 0 ? 0 : (completedTasksCount / totalTasksCount) * 100;
 
-  const pendingTasks = useMemo(() => {
-    return myTasks
+  const tareasAbiertas = useMemo(
+    () => myTasks
       .filter(t => !t.completed)
-      .sort((a, b) => new Date(a.deadline).getTime() - new Date(b.deadline).getTime())
-      .slice(0, 2);
-  }, [myTasks]);
+      .sort((a, b) => new Date(a.deadline).getTime() - new Date(b.deadline).getTime()),
+    [myTasks]
+  );
+
+  // Vencidas: van al bloque "Requiere atención". El resto, a "Actividades pendientes".
+  const tareasVencidas = useMemo(
+    () => tareasAbiertas.filter(t => diasHastaVencimiento(t.deadline) < 0),
+    [tareasAbiertas]
+  );
+  const pendingTasks = useMemo(
+    () => tareasAbiertas.filter(t => diasHastaVencimiento(t.deadline) >= 0).slice(0, 2),
+    [tareasAbiertas]
+  );
+
+  const evidenciasObservadas = useMemo(
+    () => myEvidences.filter(e => e.status === 'Observado'),
+    [myEvidences]
+  );
+  const totalAtencion = evidenciasObservadas.length + tareasVencidas.length;
+
+  // Las tarjetas de resumen abren Mis Archivos ya filtrado por ese estado.
+  const abrirArchivos = (filtro: FiltroArchivos) => {
+    router.push({ pathname: '/(docente)/archivos', params: { filtro, t: String(Date.now()) } });
+  };
 
   const ultimoArchivo = useMemo(() => {
     if (myEvidences.length === 0) return null;
@@ -97,10 +116,12 @@ export default function DocenteDashboard() {
   }
 
   return (
-    <ScrollView style={styles.container} contentContainerStyle={styles.scrollContent} showsVerticalScrollIndicator={false}>
-      
+    <ScrollView style={styles.container} contentContainerStyle={styles.scrollContent} showsVerticalScrollIndicator={false} contentInsetAdjustmentBehavior="never">
+
       {/* Hero Card Superior */}
       <View style={styles.heroCard}>
+        {/* Azul extra por encima: en iOS, al rebotar la lista, se ve azul y no el fondo claro */}
+        <View style={styles.heroBleed} pointerEvents="none" />
         <View style={styles.heroTopRow}>
           <View>
             <Text style={styles.greeting}>
@@ -144,46 +165,113 @@ export default function DocenteDashboard() {
           </Text>
         </View>
 
-        {/* Stats Row (Unified style) */}
+        {/* Requiere atención: observadas y actividades vencidas, antes que todo lo demás */}
+        {totalAtencion > 0 && (
+          <View style={styles.attentionCard}>
+            <View style={styles.attentionHeader}>
+              <Ionicons name="warning" size={18} color="#b91c1c" />
+              <Text style={styles.attentionTitle}>Requiere atención ({totalAtencion})</Text>
+            </View>
+
+            {evidenciasObservadas.slice(0, 3).map(ev => (
+              <TouchableOpacity
+                key={ev.id}
+                style={styles.attentionItem}
+                activeOpacity={0.8}
+                onPress={() => router.push({ pathname: '/(docente)/detalle-archivo', params: { id: ev.id } })}
+              >
+                <View style={styles.attentionIconBox}>
+                  <Ionicons name="alert-circle" size={18} color="#dc2626" />
+                </View>
+                <View style={styles.attentionInfo}>
+                  <Text style={styles.attentionItemTitle} numberOfLines={1}>{ev.fileName}</Text>
+                  <Text style={styles.attentionItemText} numberOfLines={1}>
+                    Requiere corrección{ev.comment ? `: ${ev.comment}` : ''}
+                  </Text>
+                </View>
+                <Text style={styles.attentionAction}>Corregir</Text>
+              </TouchableOpacity>
+            ))}
+
+            {tareasVencidas.slice(0, 3).map(task => (
+              <TouchableOpacity
+                key={task.id}
+                style={styles.attentionItem}
+                activeOpacity={0.8}
+                onPress={() => router.push('/(docente)/actividades')}
+              >
+                <View style={styles.attentionIconBox}>
+                  <Ionicons name="calendar" size={18} color="#b91c1c" />
+                </View>
+                <View style={styles.attentionInfo}>
+                  <Text style={styles.attentionItemTitle} numberOfLines={1}>{task.title}</Text>
+                  <Text style={[styles.attentionItemText, { color: '#b91c1c', fontWeight: '700' }]}>
+                    {describirVencimiento(task.deadline).texto}
+                  </Text>
+                </View>
+                <Text style={styles.attentionAction}>Entregar</Text>
+              </TouchableOpacity>
+            ))}
+          </View>
+        )}
+
+        {/* Stats Row: cada tarjeta abre Mis Archivos filtrado */}
         <View style={styles.unifiedStatsCard}>
-          <View style={styles.statItem}>
+          <TouchableOpacity
+            style={styles.statItem}
+            activeOpacity={0.7}
+            onPress={() => abrirArchivos('Pendiente')}
+            accessibilityRole="button"
+            accessibilityLabel={`Ver ${pendientesCount} archivos pendientes`}
+          >
             <View style={[styles.statIconBadge, { backgroundColor: '#fef3c7' }]}>
               <Ionicons name="time" size={18} color="#d97706" />
             </View>
             <Text style={styles.statNum}>{pendientesCount}</Text>
             <Text style={styles.statLabel}>Pendientes</Text>
-          </View>
+          </TouchableOpacity>
 
           <View style={styles.statDivider} />
 
-          <View style={styles.statItem}>
+          <TouchableOpacity
+            style={styles.statItem}
+            activeOpacity={0.7}
+            onPress={() => abrirArchivos('Validado')}
+            accessibilityRole="button"
+            accessibilityLabel={`Ver ${validadasCount} archivos validados`}
+          >
             <View style={[styles.statIconBadge, { backgroundColor: '#f0fdf4' }]}>
               <Ionicons name="checkmark-circle" size={18} color="#15803d" />
             </View>
             <Text style={styles.statNum}>{validadasCount}</Text>
             <Text style={styles.statLabel}>Validados</Text>
-          </View>
+          </TouchableOpacity>
 
           <View style={styles.statDivider} />
 
-          <View style={styles.statItem}>
+          <TouchableOpacity
+            style={styles.statItem}
+            activeOpacity={0.7}
+            onPress={() => abrirArchivos('Observado')}
+            accessibilityRole="button"
+            accessibilityLabel={`Ver ${observadosCount} archivos observados`}
+          >
             <View style={[styles.statIconBadge, { backgroundColor: '#fee2e2' }]}>
               <Ionicons name="alert-circle" size={18} color="#dc2626" />
             </View>
             <Text style={styles.statNum}>{observadosCount}</Text>
             <Text style={styles.statLabel}>Observados</Text>
-          </View>
+          </TouchableOpacity>
         </View>
 
         {/* Actividades Pendientes */}
         <Text style={styles.sectionTitle}>ACTIVIDADES PENDIENTES</Text>
-        
+
         {pendingTasks.map((task) => {
-          const daysLeft = getDaysRemaining(task.deadline);
-          const isUrgent = daysLeft <= 3;
-          const urgencyColor = isUrgent ? '#dc2626' : '#f59e0b';
-          const badgeIcon = isUrgent ? '🔴' : '🟡';
-          
+          const venc = describirVencimiento(task.deadline);
+          const urgencyColor = venc.color;
+          const badgeIcon = venc.emoji;
+
           return (
             <TouchableOpacity 
               key={task.id} 
@@ -198,7 +286,7 @@ export default function DocenteDashboard() {
                 <View style={styles.taskInfo}>
                   <Text style={styles.taskTitle} numberOfLines={1}>{task.title}</Text>
                   <View style={[styles.urgencyBadge, { backgroundColor: urgencyColor + '10' }]}>
-                    <Text style={[styles.taskDays, { color: urgencyColor }]}>{badgeIcon} Vence en {daysLeft} días</Text>
+                    <Text style={[styles.taskDays, { color: urgencyColor }]}>{badgeIcon} {venc.texto}</Text>
                   </View>
                 </View>
                 <Ionicons name="chevron-forward" size={20} color="#cbd5e1" />
@@ -207,7 +295,7 @@ export default function DocenteDashboard() {
           );
         })}
         
-        {pendingTasks.length === 0 && (
+        {pendingTasks.length === 0 && tareasVencidas.length === 0 && (
           <View style={styles.emptyStateBox}>
             <View style={styles.emptyIconCircle}>
               <Ionicons name="leaf-outline" size={32} color="#10b981" />
@@ -277,6 +365,14 @@ const styles = StyleSheet.create({
     paddingBottom: 70, // Espacio extra para que la tarjeta de progreso se superponga
     borderBottomLeftRadius: 32,
     borderBottomRightRadius: 32,
+  },
+  heroBleed: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    top: -1000,
+    height: 1000,
+    backgroundColor: '#1e2d4a',
   },
   heroTopRow: {
     flexDirection: 'row',
@@ -369,6 +465,61 @@ const styles = StyleSheet.create({
   heroProgressText: {
     fontSize: 13,
     color: '#64748b',
+  },
+
+  attentionCard: {
+    backgroundColor: '#fff5f5',
+    borderRadius: 20,
+    borderWidth: 1,
+    borderColor: '#fecaca',
+    padding: 16,
+    marginBottom: 24,
+    gap: 10,
+  },
+  attentionHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    marginBottom: 2,
+  },
+  attentionTitle: {
+    fontSize: 15,
+    fontWeight: '800',
+    color: '#991b1b',
+  },
+  attentionItem: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: '#ffffff',
+    borderRadius: 14,
+    padding: 12,
+    gap: 12,
+  },
+  attentionIconBox: {
+    width: 36,
+    height: 36,
+    borderRadius: 10,
+    backgroundColor: '#fee2e2',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  attentionInfo: {
+    flex: 1,
+  },
+  attentionItemTitle: {
+    fontSize: 14,
+    fontWeight: '700',
+    color: '#0f172a',
+  },
+  attentionItemText: {
+    fontSize: 12,
+    color: '#64748b',
+    marginTop: 2,
+  },
+  attentionAction: {
+    fontSize: 13,
+    fontWeight: '800',
+    color: '#dc2626',
   },
 
   unifiedStatsCard: {

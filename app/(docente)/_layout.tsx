@@ -1,14 +1,12 @@
 import React, { useState } from 'react';
 import { Tabs } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
-import { useAuth } from '../../contexts/AuthContext';
 import { useData } from '../../contexts/DataContext';
 import { View, Text, TouchableOpacity, StyleSheet, Animated } from 'react-native';
-import { useRouter } from 'expo-router';
 import { NotificacionesModal } from '../../components/NotificacionesModal';
 
 const AnimatedBell = ({ unreadCount, onPress }: { unreadCount: number, onPress: () => void }) => {
-  const shakeAnim = React.useRef(new Animated.Value(0)).current;
+  const shakeAnim = useState(() => new Animated.Value(0))[0];
 
   React.useEffect(() => {
     if (unreadCount > 0) {
@@ -26,7 +24,7 @@ const AnimatedBell = ({ unreadCount, onPress }: { unreadCount: number, onPress: 
     } else {
       shakeAnim.setValue(0);
     }
-  }, [unreadCount]);
+  }, [unreadCount, shakeAnim]);
 
   const spin = shakeAnim.interpolate({
     inputRange: [-1, 0, 1],
@@ -48,9 +46,7 @@ const AnimatedBell = ({ unreadCount, onPress }: { unreadCount: number, onPress: 
 };
 
 export default function DocenteLayout() {
-  const { user } = useAuth();
   const { unreadCount } = useData();
-  const router = useRouter();
   const [showNotifs, setShowNotifs] = useState(false);
 
   return (
@@ -73,7 +69,7 @@ export default function DocenteLayout() {
           name="index"
           options={{
             title: 'Inicio',
-            tabBarIcon: ({ color }) => <Ionicons name="home" size={24} color={color} />,
+            tabBarIcon: ({ color }) => <Ionicons name="home" size={24} color={color as string} />,
             headerTitle: 'EduSudamericano',
           }}
         />
@@ -81,7 +77,7 @@ export default function DocenteLayout() {
           name="actividades"
           options={{
             title: 'Actividades',
-            tabBarIcon: ({ color }) => <Ionicons name="list" size={24} color={color} />,
+            tabBarIcon: ({ color }) => <Ionicons name="list" size={24} color={color as string} />,
             headerTitle: 'Mis Actividades',
           }}
         />
@@ -89,21 +85,25 @@ export default function DocenteLayout() {
           name="archivos"
           options={{
             title: 'Mis Archivos',
-            tabBarIcon: ({ color }) => <Ionicons name="folder" size={24} color={color} />,
+            tabBarIcon: ({ color }) => <Ionicons name="folder" size={24} color={color as string} />,
             headerTitle: 'Mis Archivos',
           }}
         />
+        {/* Pantallas sin botón en la barra. No usar `href: null`: en esta versión
+            de expo-router marca la ruta como oculta y bloquea la navegación hacia ella. */}
         <Tabs.Screen
           name="perfil"
           options={{
-            href: null,
+            tabBarButton: () => null,
+            tabBarItemStyle: { display: 'none' },
             headerShown: false,
           }}
         />
         <Tabs.Screen
           name="detalle-archivo"
           options={{
-            href: null,
+            tabBarButton: () => null,
+            tabBarItemStyle: { display: 'none' },
             headerTitle: 'Detalles',
           }}
         />

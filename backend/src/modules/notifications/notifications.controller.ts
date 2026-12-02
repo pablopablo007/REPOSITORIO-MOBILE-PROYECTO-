@@ -23,7 +23,7 @@ export const getNotifications = async (req: AuthRequest, res: Response): Promise
     }));
 
     res.json({ success: true, data: { notifications: normalized } });
-  } catch (error) {
+  } catch {
     res.status(500).json({ success: false, message: 'Error al obtener notificaciones' });
   }
 };
@@ -36,7 +36,7 @@ export const getUnreadCount = async (req: AuthRequest, res: Response): Promise<v
     });
 
     res.json({ success: true, data: { count } });
-  } catch (error) {
+  } catch {
     res.status(500).json({ success: false, message: 'Error al contar notificaciones' });
   }
 };
@@ -50,7 +50,7 @@ export const markRead = async (req: AuthRequest, res: Response): Promise<void> =
     });
 
     res.json({ success: true, message: 'Notificación marcada como leída' });
-  } catch (error) {
+  } catch {
     res.status(500).json({ success: false, message: 'Error al marcar notificación' });
   }
 };
@@ -64,7 +64,7 @@ export const markAllRead = async (req: AuthRequest, res: Response): Promise<void
     });
 
     res.json({ success: true, message: 'Todas las notificaciones marcadas como leídas' });
-  } catch (error) {
+  } catch {
     res.status(500).json({ success: false, message: 'Error al marcar notificaciones' });
   }
 };

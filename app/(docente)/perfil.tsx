@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { 
   View, Text, StyleSheet, TouchableOpacity, ScrollView, 
-  TextInput, Alert, Image, Switch 
+  TextInput, Alert, Image, Switch, Platform
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
@@ -18,6 +18,7 @@ export default function PerfilScreen() {
   const { evidences } = useData();
 
   const [isEditing, setIsEditing] = useState(false);
+  const [isLoggingOut, setIsLoggingOut] = useState(false);
   const [notifEnabled, setNotifEnabled] = useState(true);
 
   // Stats
@@ -44,16 +45,30 @@ export default function PerfilScreen() {
     await AsyncStorage.setItem('@notif_pref', String(val));
   };
 
+  const confirmLogout = async () => {
+    setIsLoggingOut(true);
+    try {
+      await logout();
+      router.replace('/login');
+    } catch (error) {
+      console.error('Error cerrando sesión:', error);
+      setIsLoggingOut(false);
+      Alert.alert('No se pudo cerrar sesión', 'Inténtalo de nuevo.');
+    }
+  };
+
   const handleLogout = () => {
+    // En web, Alert.alert de React Native no muestra nada: usar el confirm del navegador.
+    if (Platform.OS === 'web') {
+      if (window.confirm('¿Estás seguro que deseas cerrar la sesión?')) void confirmLogout();
+      return;
+    }
     Alert.alert('Cerrar sesión', '¿Estás seguro que deseas cerrar la sesión?', [
       { text: 'Cancelar', style: 'cancel' },
       { 
         text: 'Cerrar sesión', 
         style: 'destructive',
-        onPress: async () => {
-          await logout();
-          router.replace('/login');
-        }
+        onPress: () => { void confirmLogout(); },
       }
     ]);
   };
@@ -295,9 +310,9 @@ export default function PerfilScreen() {
           </View>
         </View>
 
-        <TouchableOpacity style={styles.logoutBtn} onPress={handleLogout} activeOpacity={0.8}>
+        <TouchableOpacity style={styles.logoutBtn} onPress={handleLogout} activeOpacity={0.8} disabled={isLoggingOut}>
           <Ionicons name="log-out-outline" size={22} color="#dc2626" />
-          <Text style={styles.logoutText}>Cerrar sesión</Text>
+          <Text style={styles.logoutText}>{isLoggingOut ? 'Cerrando sesión…' : 'Cerrar sesión'}</Text>
         </TouchableOpacity>
 
       </ScrollView>

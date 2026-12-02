@@ -1,4 +1,4 @@
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useState, useEffect } from 'react';
 import { 
   View, Text, TextInput, TouchableOpacity, StyleSheet, 
   KeyboardAvoidingView, Platform, Animated, Easing, 
@@ -21,14 +21,14 @@ export default function LoginScreen() {
   const router = useRouter();
 
   // Animation values
-  const entranceAnim = useRef(new Animated.Value(0)).current; // 0 to 1
-  const exitAnim = useRef(new Animated.Value(0)).current; // 0 to 1
-  const btnScale = useRef(new Animated.Value(1)).current;
-  const emailBorderAnim = useRef(new Animated.Value(0)).current;
-  const passBorderAnim = useRef(new Animated.Value(0)).current;
+  const entranceAnim = useState(() => new Animated.Value(0))[0]; // 0 to 1
+  const exitAnim = useState(() => new Animated.Value(0))[0]; // 0 to 1
+  const btnScale = useState(() => new Animated.Value(1))[0];
+  const emailBorderAnim = useState(() => new Animated.Value(0))[0];
+  const passBorderAnim = useState(() => new Animated.Value(0))[0];
 
   // Background circles
-  const circleAnims = useRef(Array(6).fill(0).map(() => new Animated.Value(1))).current;
+  const circleAnims = useState(() => Array(6).fill(0).map(() => new Animated.Value(1)))[0];
 
   useEffect(() => {
     // 1. Círculos decorativos animados
@@ -57,7 +57,7 @@ export default function LoginScreen() {
       easing: Easing.out(Easing.cubic),
       useNativeDriver: true,
     }).start();
-  }, []);
+  }, [circleAnims, entranceAnim]);
 
   // Animaciones de focus para los inputs
   useEffect(() => {
@@ -66,7 +66,7 @@ export default function LoginScreen() {
       duration: 200,
       useNativeDriver: false,
     }).start();
-  }, [isFocusedEmail]);
+  }, [isFocusedEmail, emailBorderAnim]);
 
   useEffect(() => {
     Animated.timing(passBorderAnim, {
@@ -74,7 +74,7 @@ export default function LoginScreen() {
       duration: 200,
       useNativeDriver: false,
     }).start();
-  }, [isFocusedPass]);
+  }, [isFocusedPass, passBorderAnim]);
 
   const handleLogin = async () => {
     Keyboard.dismiss();
@@ -161,7 +161,7 @@ export default function LoginScreen() {
         style={styles.container}
         behavior={Platform.OS === 'ios' ? 'padding' : undefined}
       >
-        <View style={[StyleSheet.absoluteFillObject, { backgroundColor: '#0f172a' }]} />
+        <View style={[StyleSheet.absoluteFill, { backgroundColor: '#0f172a' }]} />
 
         {/* Círculos decorativos de fondo */}
         {circulos.map((c, i) => (
@@ -251,7 +251,7 @@ export default function LoginScreen() {
         {/* Fade a blanco final */}
         <Animated.View 
           pointerEvents="none" 
-          style={[StyleSheet.absoluteFillObject, { backgroundColor: '#f4f6f9', opacity: whiteFadeOpacity, zIndex: 10 }]} 
+          style={[StyleSheet.absoluteFill, { backgroundColor: '#f4f6f9', opacity: whiteFadeOpacity, zIndex: 10 }]} 
         />
         
       </KeyboardAvoidingView>

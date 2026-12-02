@@ -25,6 +25,9 @@ import * as Sharing from 'expo-sharing';
 
 import { DocumentType, useData } from '../contexts/DataContext';
 import { useAuth } from '../contexts/AuthContext';
+import { opcionesDePeriodo, periodoActual } from '../utils/periodos';
+import { INDICADORES_PLANOS, IndicadorPlano } from '../constants/cacesData';
+import { ArchivoMuyGrandeError, mensajeDeError } from '../utils/archivos';
 
 type EstadoConversion = 'convirtiendo' | 'listo' | 'error';
 
@@ -36,7 +39,6 @@ const DOCUMENT_TYPE_OPTIONS: { label: string; value: DocumentType }[] = [
   { label: 'Otro', value: 'Otro' },
 ];
 
-const PERIOD_OPTIONS = ['2025', '2024', '2023'].map(period => ({ label: period, value: period }));
 
 const formatFecha = () => {
   const now = new Date();
@@ -84,7 +86,20 @@ export default function EscanerGuardarScreen() {
   const [pdfTamaño, setPdfTamaño] = useState('');
   const [nombreEditable, setNombreEditable] = useState(buildDefaultName());
   const [tipoSeleccionado, setTipoSeleccionado] = useState<DocumentType>('Académico');
-  const [periodoSeleccionado, setPeriodoSeleccionado] = useState('2025');
+  // Ciclo + año generados desde la fecha actual (antes eran 2023–2025 fijos).
+  const opcionesPeriodo = useMemo(() => opcionesDePeriodo(), []);
+  const [periodoSeleccionado, setPeriodoSeleccionado] = useState(periodoActual());
+  const [indicador, setIndicador] = useState<IndicadorPlano | null>(null);
+  const [showIndicatorModal, setShowIndicatorModal] = useState(false);
+  const [busquedaIndicador, setBusquedaIndicador] = useState('');
+
+  const indicadoresFiltrados = useMemo(() => {
+    const termino = busquedaIndicador.trim().toLowerCase();
+    if (!termino) return INDICADORES_PLANOS;
+    return INDICADORES_PLANOS.filter(i =>
+      i.code.startsWith(termino) || i.name.toLowerCase().includes(termino) || i.ruta.toLowerCase().includes(termino)
+    );
+  }, [busquedaIndicador]);
   const [descripcion, setDescripcion] = useState('');
   const [tareaSeleccionada, setTareaSeleccionada] = useState(params.taskId || 'ninguna');
   const [previewError, setPreviewError] = useState(false);
@@ -92,7 +107,7 @@ export default function EscanerGuardarScreen() {
   const [showPeriodModal, setShowPeriodModal] = useState(false);
 
   const conversionStarted = useRef(false);
-  const spinValue = useRef(new Animated.Value(0)).current;
+  const spinValue = useState(() => new Animated.Value(0))[0];
 
   const pendingTasks = useMemo(() => {
     const docenteId = user?.id || '1';
@@ -295,6 +310,7 @@ ${imagenes.map(src => `<div class="pagina"><img src="${src}"/></div>`).join('\n'
         descripcion,
         description: descripcion,
         periodo: periodoSeleccionado,
+        indicatorCode: indicador?.code,
         docenteId: user?.id || '1',
         taskId: tareaSeleccionada !== 'ninguna' ? tareaSeleccionada : undefined,
         tareaId: tareaSeleccionada !== 'ninguna' ? tareaSeleccionada : undefined,
@@ -321,8 +337,11 @@ ${imagenes.map(src => `<div class="pagina"><img src="${src}"/></div>`).join('\n'
 
       router.replace('/(docente)/archivos');
     } catch (err) {
-      const message = err instanceof Error ? err.message : 'Intenta nuevamente.';
-      Alert.alert('Error', `No se pudo guardar el documento: ${message}`);
+      if (err instanceof ArchivoMuyGrandeError) {
+        Alert.alert('Archivo demasiado grande', `${err.message} Prueba con menos páginas por documento.`);
+        return;
+      }
+      Alert.alert('Error', `No se pudo guardar el documento: ${mensajeDeError(err)}`);
     }
   };
 
@@ -475,10 +494,24 @@ ${imagenes.map(src => `<div class="pagina"><img src="${src}"/></div>`).join('\n'
               <Ionicons name="chevron-down" size={18} color="#64748b" />
             </TouchableOpacity>
 
-            <Text style={styles.label}>Período</Text>
+            <Text style={styles.label}>Período (ciclo y año)</Text>
             <TouchableOpacity style={styles.inputWrapper} onPress={() => setShowPeriodModal(true)}>
               <Text style={styles.dropdownText}>{periodoSeleccionado}</Text>
               <Ionicons name="chevron-down" size={18} color="#64748b" />
+            </TouchableOpacity>
+
+            <Text style={styles.label}>Indicador CACES (opcional)</Text>
+            <TouchableOpacity style={styles.inputWrapper} onPress={() => setShowIndicatorModal(true)}>
+              <Text style={[styles.dropdownText, !indicador && { color: '#9ca3af' }]} numberOfLines={1}>
+                {indicador ? `${indicador.code} · ${indicador.name}` : 'Elegir indicador'}
+              </Text>
+              {indicador ? (
+                <TouchableOpacity onPress={() => setIndicador(null)} hitSlop={10} accessibilityLabel="Quitar indicador">
+                  <Ionicons name="close-circle" size={18} color="#94a3b8" />
+                </TouchableOpacity>
+              ) : (
+                <Ionicons name="chevron-down" size={18} color="#64748b" />
+              )}
             </TouchableOpacity>
 
             <Text style={styles.label}>Descripción (Opcional)</Text>
@@ -552,7 +585,51 @@ ${imagenes.map(src => `<div class="pagina"><img src="${src}"/></div>`).join('\n'
       </KeyboardAvoidingView>
 
       {renderPickerModal(showTypeModal, () => setShowTypeModal(false), DOCUMENT_TYPE_OPTIONS, setTipoSeleccionado, 'Tipo de documento')}
-      {renderPickerModal(showPeriodModal, () => setShowPeriodModal(false), PERIOD_OPTIONS, setPeriodoSeleccionado, 'Período')}
+      {renderPickerModal(showPeriodModal, () => setShowPeriodModal(false), opcionesPeriodo, setPeriodoSeleccionado, 'Período')}
+
+      {/* Selector de indicador CACES con buscador por código o nombre */}
+      <Modal visible={showIndicatorModal} transparent animationType="slide" onRequestClose={() => setShowIndicatorModal(false)}>
+        <View style={styles.modalOverlay}>
+          <View style={[styles.modalContent, { maxHeight: '80%' }]}>
+            <View style={styles.modalHeader}>
+              <Text style={styles.modalTitle}>Indicador CACES</Text>
+              <TouchableOpacity onPress={() => setShowIndicatorModal(false)}>
+                <Ionicons name="close" size={24} color="#6b7280" />
+              </TouchableOpacity>
+            </View>
+            <View style={styles.indicatorSearch}>
+              <Ionicons name="search" size={18} color="#64748b" />
+              <TextInput
+                style={styles.indicatorSearchInput}
+                value={busquedaIndicador}
+                onChangeText={setBusquedaIndicador}
+                placeholder="Código (3.1.2) o nombre"
+                placeholderTextColor="#9ca3af"
+                autoCorrect={false}
+              />
+            </View>
+            <FlatList
+              data={indicadoresFiltrados}
+              keyExtractor={item => item.code}
+              keyboardShouldPersistTaps="handled"
+              ListEmptyComponent={<Text style={styles.indicatorEmpty}>Ningún indicador coincide.</Text>}
+              renderItem={({ item }) => (
+                <TouchableOpacity
+                  style={styles.modalItem}
+                  onPress={() => {
+                    setIndicador(item);
+                    setShowIndicatorModal(false);
+                    setBusquedaIndicador('');
+                  }}
+                >
+                  <Text style={styles.modalItemText}>{item.code} · {item.name}</Text>
+                  <Text style={styles.indicatorRuta}>{item.ruta}</Text>
+                </TouchableOpacity>
+              )}
+            />
+          </View>
+        </View>
+      </Modal>
     </SafeAreaView>
   );
 }
@@ -813,4 +890,16 @@ const styles = StyleSheet.create({
   modalTitle: { fontSize: 18, fontWeight: '800', color: '#0f172a' },
   modalItem: { paddingHorizontal: 20, paddingVertical: 16, borderBottomWidth: 1, borderBottomColor: '#f8fafc' },
   modalItemText: { fontSize: 16, color: '#334155', fontWeight: '500' },
+  indicatorSearch: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    backgroundColor: '#f1f5f9',
+    borderRadius: 12,
+    paddingHorizontal: 12,
+    marginBottom: 8,
+  },
+  indicatorSearchInput: { flex: 1, fontSize: 16, paddingVertical: 10, color: '#0f172a' },
+  indicatorRuta: { fontSize: 12, color: '#64748b', marginTop: 2 },
+  indicatorEmpty: { fontSize: 14, color: '#64748b', textAlign: 'center', paddingVertical: 24 },
 });

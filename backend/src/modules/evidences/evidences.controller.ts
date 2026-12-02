@@ -44,6 +44,27 @@ const mapDocTypeLabel = (type: DocumentType): string => {
   return map[type];
 };
 
+// Evidence guarda solo el id del indicador (sin relación en Prisma):
+// se resuelve aquí para devolver el código y el nombre a la app.
+type IndicadorInfo = { id: string; code: string; name: string };
+
+const cargarIndicadores = async (ids: (string | null)[]): Promise<Map<string, IndicadorInfo>> => {
+  const unicos = [...new Set(ids.filter((id): id is string => !!id))];
+  if (unicos.length === 0) return new Map();
+  const filas = await prisma.cacesIndicator.findMany({
+    where: { id: { in: unicos } },
+    select: { id: true, code: true, name: true },
+  });
+  return new Map(filas.map((f) => [f.id, f]));
+};
+
+const datosIndicador = (indicatorId: string | null, mapa: Map<string, IndicadorInfo>) => {
+  const ind = indicatorId ? mapa.get(indicatorId) : undefined;
+  // En la base el nombre trae el código delante ("3.1.2 Formación…"): se quita para no repetirlo.
+  const nombre = ind?.name.replace(/^[\d.]+\s*/, '') ?? null;
+  return { indicatorCode: ind?.code ?? null, indicatorName: nombre };
+};
+
 const mapStatusLabel = (status: EvidenceStatus): string => {
   const map: Record<EvidenceStatus, string> = {
     [EvidenceStatus.PENDIENTE]: 'Pendiente',
@@ -78,8 +99,11 @@ export const getEvidences = async (req: AuthRequest, res: Response): Promise<voi
       orderBy: { createdAt: 'desc' },
     });
 
+    const indicadores = await cargarIndicadores(evidences.map((e) => e.indicatorId));
+
     // Normaliza al formato que espera el frontend
     const normalized = evidences.map((e) => ({
+      ...datosIndicador(e.indicatorId, indicadores),
       id: e.id,
       docenteId: e.docenteId,
       docenteName: e.docente?.name || '',
@@ -96,7 +120,7 @@ export const getEvidences = async (req: AuthRequest, res: Response): Promise<voi
     }));
 
     res.json({ success: true, data: { evidences: normalized } });
-  } catch (error) {
+  } catch {
     res.status(500).json({ success: false, message: 'Error al obtener evidencias' });
   }
 };
@@ -122,7 +146,7 @@ export const getEvidenceById = async (req: AuthRequest, res: Response): Promise<
     }
 
     res.json({ success: true, data: { evidence } });
-  } catch (error) {
+  } catch {
     res.status(500).json({ success: false, message: 'Error al obtener evidencia' });
   }
 };
@@ -133,8 +157,15 @@ export const uploadEvidence = async (req: AuthRequest, res: Response): Promise<v
     const documentType = req.body.documentType as string | undefined;
     const periodo = req.body.periodo as string | undefined;
     const description = req.body.description as string | undefined;
-    const indicatorId = req.body.indicatorId as string | undefined;
+    const indicatorCode = req.body.indicatorCode as string | undefined;
     const taskId = req.body.taskId as string | undefined;
+
+    // La app envía el código CACES (p. ej. "3.1.2"); se guarda el id del indicador.
+    let indicatorId = req.body.indicatorId as string | undefined;
+    if (!indicatorId && indicatorCode) {
+      const indicador = await prisma.cacesIndicator.findUnique({ where: { code: indicatorCode } });
+      indicatorId = indicador?.id;
+    }
     const iaGenerated = req.body.iaGenerated;
     const scanned = req.body.scanned;
 
@@ -205,11 +236,14 @@ export const uploadEvidence = async (req: AuthRequest, res: Response): Promise<v
 
     console.log(`[uploadEvidence] Creado evidenceId: "${evidence.id}" para el archivo "${fileName}"`);
 
+    const indicadores = await cargarIndicadores([evidence.indicatorId]);
+
     res.status(201).json({
       success: true,
       data: {
         evidence: {
           ...evidence,
+          ...datosIndicador(evidence.indicatorId, indicadores),
           documentType: mapDocTypeLabel(evidence.documentType),
           status: mapStatusLabel(evidence.status),
           date: evidence.createdAt.toISOString(),
@@ -280,7 +314,7 @@ export const reviewEvidence = async (req: AuthRequest, res: Response): Promise<v
         },
       },
     });
-  } catch (error) {
+  } catch {
     res.status(500).json({ success: false, message: 'Error al revisar evidencia' });
   }
 };
@@ -313,7 +347,7 @@ export const deleteEvidence = async (req: AuthRequest, res: Response): Promise<v
     await prisma.evidence.delete({ where: { id: (req.params.id as string) } });
 
     res.json({ success: true, message: 'Evidencia eliminada correctamente' });
-  } catch (error) {
+  } catch {
     res.status(500).json({ success: false, message: 'Error al eliminar evidencia' });
   }
 };
@@ -358,7 +392,7 @@ export const updateEvidence = async (req: AuthRequest, res: Response): Promise<v
         }
       }
     });
-  } catch (error) {
+  } catch {
     res.status(500).json({ success: false, message: 'Error al actualizar evidencia' });
   }
 };

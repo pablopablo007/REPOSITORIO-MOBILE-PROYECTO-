@@ -53,6 +53,10 @@ const fileFilter = (
 
 const maxSizeMB = parseInt(process.env.MAX_FILE_SIZE_MB || '20');
 
+// Límite activo del servidor: la app lo consulta en /api/config para avisar antes de subir.
+export const MAX_FILE_SIZE_MB = maxSizeMB;
+export const ALLOWED_EXTENSIONS = ['pdf', 'jpg', 'jpeg', 'png', 'doc', 'docx'];
+
 // Middleware para subir avatares (fotos de perfil)
 export const uploadAvatar = multer({
   storage: createStorage(avatarsDir),
